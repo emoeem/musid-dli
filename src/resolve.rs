@@ -1027,10 +1027,12 @@ mod tests {
         });
         let mut registry = ProviderRegistry::new();
         registry.register_stream_resolver(resolver.clone());
+        // A one-second window and a 1.5-second wait (wide margins on both
+        // sides of the clock).
         let mut policy = NegativeTtlPolicy::standard();
         policy
             .per_category
-            .insert(ErrorCategory::RateLimited, Duration::from_millis(150));
+            .insert(ErrorCategory::RateLimited, Duration::from_secs(1));
         let negative = NegativeCache::new(policy, 8);
         let track = candidate();
         let options = ResolveOptions {
@@ -1064,7 +1066,7 @@ mod tests {
         assert_eq!(resolver.calls.load(Ordering::SeqCst), 1);
         assert_eq!(second[0].message, "negative-cached failure: RateLimited");
         // After expiry the provider is reachable again (and re-records).
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
         let third = resolve_candidates_cached(
             &registry,
             pipeline,

@@ -484,27 +484,28 @@ mod tests {
     #[test]
     fn artwork_cache_caps_entry_ttl_by_the_fastest_expiry() {
         let cache = ArtworkCache::new(ArtworkCacheConfig::default());
-        // Artwork-level expiry one second out: the entry (1 h TTL ceiling)
-        // must die with the URL.
+        // Two whole seconds out at least (`unix_now` counts whole seconds, so
+        // the entry lives for more than one second and at most two): the
+        // entry (1 h TTL ceiling) must die with the URL. One wait covers
+        // both cases, half a second past the longest life.
         let artwork_key = ArtworkKey::Track(crate::models::TrackId::new("netease", "9"));
         let mut expiring = artwork(&artwork_key);
-        expiring.expires_at_unix = Some(unix_now() + 1);
+        expiring.expires_at_unix = Some(unix_now() + 2);
         cache.put(&artwork_key, Some(&expiring));
         assert!(cache.get(&artwork_key).unwrap().is_some());
-        std::thread::sleep(Duration::from_millis(1100));
+        // Variant-level expiry caps the entry even when the artwork-level
+        // slot carries none.
+        let variant_key = ArtworkKey::Track(crate::models::TrackId::new("netease", "10"));
+        let mut expiring_variant = artwork(&variant_key);
+        expiring_variant.variants[0].expires_at_unix = Some(unix_now() + 2);
+        cache.put(&variant_key, Some(&expiring_variant));
+        assert!(cache.get(&variant_key).unwrap().is_some());
+        std::thread::sleep(Duration::from_millis(2500));
         assert_eq!(
             cache.get(&artwork_key),
             None,
             "a signed URL must not outlive its validity"
         );
-        // Variant-level expiry caps the entry even when the artwork-level
-        // slot carries none.
-        let variant_key = ArtworkKey::Track(crate::models::TrackId::new("netease", "10"));
-        let mut expiring_variant = artwork(&variant_key);
-        expiring_variant.variants[0].expires_at_unix = Some(unix_now() + 1);
-        cache.put(&variant_key, Some(&expiring_variant));
-        assert!(cache.get(&variant_key).unwrap().is_some());
-        std::thread::sleep(Duration::from_millis(1100));
         assert_eq!(cache.get(&variant_key), None);
         // An already-expired URL is not cached at all.
         let stale_key = ArtworkKey::Track(crate::models::TrackId::new("netease", "11"));

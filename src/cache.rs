@@ -630,23 +630,28 @@ mod tests {
         assert_eq!(cache.len(), 1);
         assert!(cache.get(&id, q).is_some());
     }
+    // The expiry tests below keep wide margins on both sides of the clock:
+    // an entry that must still be alive has a TTL of a second or more, and a
+    // wait that must outlive an entry is at least half a second longer than
+    // it. A loaded machine that stalls a thread for a few hundred
+    // milliseconds changes when the test finishes, not what it asserts.
     #[test]
     fn entries_without_url_expiry_live_for_the_full_ttl() {
-        let cache = StreamCache::new(Duration::from_millis(50), 4);
+        let cache = StreamCache::new(Duration::from_secs(1), 4);
         let id = TrackId::new("test", "ttl");
         cache.insert(id.clone(), StreamQuality::High, sample_stream(None));
         assert!(cache.get(&id, StreamQuality::High).is_some());
-        std::thread::sleep(Duration::from_millis(120));
+        std::thread::sleep(Duration::from_millis(1500));
         assert!(cache.get(&id, StreamQuality::High).is_none());
         assert!(cache.is_empty());
     }
     #[test]
     fn url_expiry_far_in_the_future_is_capped_by_ttl() {
-        let cache = StreamCache::new(Duration::from_millis(60), 4);
+        let cache = StreamCache::new(Duration::from_secs(1), 4);
         let id = TrackId::new("test", "cap");
         cache.insert(id.clone(), StreamQuality::High, sample_stream(Some(3_600)));
         assert!(cache.get(&id, StreamQuality::High).is_some());
-        std::thread::sleep(Duration::from_millis(130));
+        std::thread::sleep(Duration::from_millis(1500));
         assert!(cache.get(&id, StreamQuality::High).is_none());
     }
     #[test]
@@ -698,12 +703,12 @@ mod tests {
         let cache = StreamCache::new(Duration::from_secs(300), 8);
         let fast = TrackId::new("short-lived", "1");
         let slow = TrackId::new("long-lived", "2");
-        cache.set_provider_ttl("short-lived", Some(Duration::from_millis(40)));
+        cache.set_provider_ttl("short-lived", Some(Duration::from_secs(1)));
         cache.insert(fast.clone(), StreamQuality::High, sample_stream(None));
         cache.insert(slow.clone(), StreamQuality::High, sample_stream(None));
         assert!(cache.get(&fast, StreamQuality::High).is_some());
         assert!(cache.get(&slow, StreamQuality::High).is_some());
-        std::thread::sleep(Duration::from_millis(90));
+        std::thread::sleep(Duration::from_millis(1500));
         // The overridden provider expired early; the default one lives on.
         assert!(cache.get(&fast, StreamQuality::High).is_none());
         assert!(cache.get(&slow, StreamQuality::High).is_some());
@@ -728,28 +733,32 @@ mod tests {
 
     #[test]
     fn ttl_cache_expires_and_evicts_earliest() {
-        let cache = TtlCache::new(Duration::from_millis(60), 2);
-        cache.insert("a", 1);
+        let cache = TtlCache::new(Duration::from_secs(10), 2);
+        // Half a second of life, a full second of wait.
+        cache.insert_with_ttl("a", 1, Duration::from_millis(500));
         assert_eq!(cache.get(&"a"), Some(1));
-        std::thread::sleep(Duration::from_millis(90));
+        std::thread::sleep(Duration::from_millis(1000));
         assert_eq!(cache.get(&"a"), None);
         assert!(cache.is_empty());
-        // Earliest-expiry eviction.
-        cache.insert_with_ttl("a", 1, Duration::from_millis(20));
-        cache.insert("b", 2);
-        std::thread::sleep(Duration::from_millis(40));
+        // Earliest-expiry eviction at capacity, decided while every entry
+        // is alive: the one that dies first goes, so this half needs no
+        // clock at all.
+        cache.insert_with_ttl("a", 1, Duration::from_secs(10));
+        cache.insert_with_ttl("b", 2, Duration::from_secs(5));
         cache.insert("c", 3);
         assert_eq!(cache.len(), 2);
-        assert_eq!(cache.get(&"a"), None);
-        assert_eq!(cache.get(&"b"), Some(2));
-        // Re-inserting an existing key does not evict itself.
-        cache.insert("b", 22);
-        assert_eq!(cache.get(&"b"), Some(22));
-        // A longer per-entry TTL is capped at the constructor TTL.
-        cache.insert_with_ttl("b", 23, Duration::from_secs(3600));
-        assert_eq!(cache.get(&"b"), Some(23));
-        cache.invalidate(&"b");
+        assert_eq!(cache.get(&"a"), Some(1));
         assert_eq!(cache.get(&"b"), None);
+        assert_eq!(cache.get(&"c"), Some(3));
+        // Re-inserting an existing key does not evict itself.
+        cache.insert("a", 11);
+        assert_eq!(cache.get(&"a"), Some(11));
+        assert_eq!(cache.len(), 2);
+        // A longer per-entry TTL is capped at the constructor TTL.
+        cache.insert_with_ttl("c", 33, Duration::from_secs(3600));
+        assert_eq!(cache.get(&"c"), Some(33));
+        cache.invalidate(&"c");
+        assert_eq!(cache.get(&"c"), None);
     }
 
     // ---- M6: negative cache (RESOURCE_DESIGN.md §2.3) ----
@@ -774,13 +783,13 @@ mod tests {
         assert!(cache.check(&key).is_none());
         // Expired entries vanish on sight.
         let policy = NegativeTtlPolicy {
-            per_category: BTreeMap::from([(ErrorCategory::Network, Duration::from_millis(20))]),
+            per_category: BTreeMap::from([(ErrorCategory::Network, Duration::from_secs(1))]),
             ..NegativeTtlPolicy::standard()
         };
         let cache = NegativeCache::new(policy, 8);
         cache.record(key.clone(), "netease", ErrorCategory::Network);
         assert!(cache.check(&key).is_some());
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(1500));
         assert!(cache.check(&key).is_none());
         assert!(cache.is_empty());
     }
@@ -917,7 +926,7 @@ mod tests {
     #[test]
     fn remaining_ttl_reports_live_windows_and_leaves_purging_to_check() {
         let policy = NegativeTtlPolicy {
-            per_category: BTreeMap::from([(ErrorCategory::Network, Duration::from_millis(80))]),
+            per_category: BTreeMap::from([(ErrorCategory::Network, Duration::from_secs(2))]),
             ..NegativeTtlPolicy::standard()
         };
         let cache = NegativeCache::new(policy, 8);
@@ -930,14 +939,16 @@ mod tests {
         assert_eq!(cache.remaining_ttl(&key), None);
         cache.record(key.clone(), "lrclib", ErrorCategory::Network);
         let remaining = cache.remaining_ttl(&key).expect("live window");
-        assert!(remaining <= Duration::from_millis(80) && remaining > Duration::ZERO);
-        std::thread::sleep(Duration::from_millis(25));
+        assert!(remaining <= Duration::from_secs(2) && remaining > Duration::ZERO);
+        // A tenth of the window is enough to read a smaller one, and leaves
+        // most of the two seconds for the expiry below.
+        std::thread::sleep(Duration::from_millis(200));
         let shrunk = cache
             .remaining_ttl(&key)
             .expect("window shrinks, not grows");
         assert!(shrunk < remaining, "{shrunk:?} must be below {remaining:?}");
         // Expired: `None`, but the entry is not purged by the read.
-        std::thread::sleep(Duration::from_millis(80));
+        std::thread::sleep(Duration::from_millis(2300));
         assert_eq!(cache.remaining_ttl(&key), None);
         assert_eq!(cache.len(), 1, "remaining_ttl never purges");
         // The purge belongs to `check` alone.

@@ -787,7 +787,7 @@ mod tests {
                 negative: NegativeTtlPolicy {
                     per_category: std::collections::BTreeMap::from([(
                         ErrorCategory::RateLimited,
-                        Duration::from_millis(60),
+                        Duration::from_secs(1),
                     )]),
                     ..NegativeTtlPolicy::standard()
                 },
@@ -814,7 +814,7 @@ mod tests {
             assert!(cache.search_check_negative(&track.id, SearchMode::Full, "lrclib"));
             // ...and it expires together with the negative window: the
             // candidate set never stays narrowed past it.
-            std::thread::sleep(Duration::from_millis(120));
+            std::thread::sleep(Duration::from_millis(1500));
             assert_eq!(cache.search_get(&track.id, SearchMode::Full), None);
             assert!(!cache.search_check_negative(&track.id, SearchMode::Full, "lrclib"));
         }
@@ -941,7 +941,7 @@ mod tests {
                 negative: NegativeTtlPolicy {
                     per_category: std::collections::BTreeMap::from([(
                         ErrorCategory::RateLimited,
-                        Duration::from_millis(60),
+                        Duration::from_secs(1),
                     )]),
                     ..NegativeTtlPolicy::standard()
                 },
@@ -973,7 +973,7 @@ mod tests {
             assert!(cache.search_get(&track.id, SearchMode::Full).is_some());
             // ...but it expires with the blocked window, not after the full
             // search TTL: the blocked source gets its re-query chance.
-            std::thread::sleep(Duration::from_millis(120));
+            std::thread::sleep(Duration::from_millis(1500));
             assert_eq!(
                 cache.search_get(&track.id, SearchMode::Full),
                 None,

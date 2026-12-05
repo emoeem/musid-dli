@@ -302,15 +302,19 @@ mod tests {
     #[test]
     fn circuit_opens_then_allows_one_probe_and_recovers() {
         let monitor = ProviderHealthMonitor::new(ProviderHealthConfig {
+            // A one-second cooldown and a 1.5-second wait: the circuit is
+            // read as Open with a second of margin and as elapsed with half
+            // a second more, so a loaded machine changes when this test
+            // finishes, not what it asserts.
             failure_threshold: 2,
-            cooldown: Duration::from_millis(2),
+            cooldown: Duration::from_secs(1),
         });
         monitor.record_failure("netease");
         assert!(monitor.try_acquire("netease"));
         monitor.record_failure("netease");
         assert_eq!(monitor.snapshot("netease").state, CircuitState::Open);
         assert!(!monitor.try_acquire("netease"));
-        std::thread::sleep(Duration::from_millis(3));
+        std::thread::sleep(Duration::from_millis(1500));
         assert!(monitor.try_acquire("netease"));
         assert!(!monitor.try_acquire("netease"));
         monitor.record_success("netease");
@@ -491,12 +495,12 @@ mod tests {
     fn half_open_auth_failure_releases_the_probe_instead_of_wedging() {
         let monitor = ProviderHealthMonitor::new(ProviderHealthConfig {
             failure_threshold: 2,
-            cooldown: Duration::from_millis(30),
+            cooldown: Duration::from_secs(1),
         });
         monitor.record_failure("p");
         monitor.record_failure("p");
         assert_eq!(monitor.snapshot("p").state, CircuitState::Open);
-        std::thread::sleep(Duration::from_millis(40));
+        std::thread::sleep(Duration::from_millis(1500));
         // Cooldown elapsed: the half-open probe is admitted.
         assert!(monitor.try_acquire("p"));
         assert_eq!(monitor.snapshot("p").state, CircuitState::HalfOpen);
@@ -516,7 +520,7 @@ mod tests {
         // The wedge regression: after the cooldown the provider must be
         // admissible again (pre-fix, HalfOpen{probe_in_flight:true} made
         // try_acquire false forever).
-        std::thread::sleep(Duration::from_millis(40));
+        std::thread::sleep(Duration::from_millis(1500));
         assert!(
             monitor.try_acquire("p"),
             "auth-class half-open failure must not wedge the breaker"
