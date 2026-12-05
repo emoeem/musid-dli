@@ -16,7 +16,7 @@
 use crate::inflate::read_bounded;
 use crate::{
     Error, ErrorDetail, Result,
-    lrc::parse_lrc,
+    lrc::{format_timestamp, parse_lrc},
     models::{
         Album, AudioFormat, Chart, ChartEntry, FallbackEndpoint, LyricDocument, LyricFormat,
         LyricLine, LyricWord, Playlist, PlaylistCategory, StreamInfo, StreamQuality, Track,
@@ -552,14 +552,6 @@ fn parse_lx_words(body: &str, line_timestamp: u64, lx_word: &Regex) -> Vec<Lyric
     words
 }
 
-/// `[mm:ss.mmm]` plain-LRC timestamp used for the karaoke document's
-/// `original` rendering (same helper as the kugou/migu providers).
-fn format_timestamp(millis: u64) -> String {
-    let minutes = millis / 60_000;
-    let seconds = (millis % 60_000) / 1_000;
-    let fraction = millis % 1_000;
-    format!("{minutes:02}:{seconds:02}.{fraction:03}")
-}
 /// Validate one mobi.s response body: the play URL must be a real http(s)
 /// URL, the returned rid must match the requested song and the duration must
 /// be non-zero. Paid songs return an ~11-second placeholder with a mismatched

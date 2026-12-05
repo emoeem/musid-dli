@@ -9,7 +9,7 @@
 use crate::inflate::read_bounded;
 use crate::{
     Error, ErrorDetail, Result,
-    lrc::parse_lrc,
+    lrc::{format_timestamp, parse_lrc},
     models::{
         Album, Artist, AudioFormat, Chart, ChartEntry, LyricDocument, LyricFormat, LyricLine,
         LyricWord, Playlist, PlaylistCategory, StreamInfo, StreamQuality, Track, TrackId,
@@ -383,12 +383,6 @@ fn split_krc_body(body: &str) -> (String, Vec<WordTag>) {
     }
     text.push_str(rest);
     (decode_entities(&text), tags)
-}
-fn format_timestamp(millis: u64) -> String {
-    let minutes = millis / 60_000;
-    let seconds = (millis % 60_000) / 1_000;
-    let fraction = millis % 1_000;
-    format!("{minutes:02}:{seconds:02}.{fraction:03}")
 }
 /// Turn the decoded `[language:...]` metadata into a timed LRC string paired
 /// with the main lyric timestamps (type 0 = romanization, 1 = translation).
