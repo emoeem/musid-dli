@@ -4,7 +4,7 @@ All notable changes to musid-dli are documented here. Versions follow the crate'
 
 ## Unreleased
 
-Fix round from a second-model review (2026-12-05). No public item is removed and no signature changes; hosts that relied on a behaviour listed under **Changed behaviour** should read that section.
+Fix round from a second-model review, two judge rounds (2026-12-05). No public item is removed and no signature changes; hosts that relied on a behaviour listed under **Changed behaviour** should read that section.
 
 ### Added
 
@@ -27,6 +27,8 @@ Fix round from a second-model review (2026-12-05). No public item is removed and
 - QQ Music: the QR login walk followed any absolute `Location` and sent every harvested cookie to each hop; the walk now ends at the first address outside `qq.com` and makes no request for it.
 - Migu: `substitute_index` compared the raw `StreamQuality` with the tier table, and `Unknown` sorts above every real tier, so a direct call with it stood in with the highest tier on the resource. The request is now heard through `requested_tier` inside the function; the resolve path behaves as before.
 - Download engine: the candidate log line printed the userinfo of a stream URL (`user:password@host`); `url_host` now keeps only what follows the last `@`.
+- LX JS engine: a user script shared the protocol's stdout, so one `console.log` line put the engine out of step for good (every later call failed on a parse error or an id mismatch) and the reader queued every line without bound. The shipped wrapper sends a script's `console` output and its writes to `process.stdout` to stderr before the user source is loaded and writes each answer through the saved `process.stdout.write`; the engine queues only lines that parse as a response envelope (8 at most), drops every other one, and stops the child when an answer is for another request.
+- qianqian, joox: every HTTP status, a 403 or 404 included, reached the host as the retryable `Error::Network`; a refusal keeps its class as with the other providers (`Provider`, not retryable, for a 403 or 404; `Unavailable` for a 5xx).
 
 ### Changed behaviour
 
@@ -36,13 +38,22 @@ Fix round from a second-model review (2026-12-05). No public item is removed and
 - `NodeJsEngine::spawn(node, WRAPPER_SCRIPT, dir)` without a user source reports `engine closed the stream (exit status: 2): lx-bridge wrapper: no user source ...`; the shipped wrapper text gained an argument check and an exit on pipe close.
 - Download engine strict chunk mode: no more than `concurrency` requests at once.
 - Three identical `format_timestamp` copies (kuwo, kugou, migu) are one function, `lrc::format_timestamp`.
+- LX JS engine: a user script's `console` output and its writes to `process.stdout` land on stderr (the engine's log, `lx_engine_stderr.log`), not on stdout, and a line on stdout that is not a response is dropped. An answer whose id is not the request's stops the engine: that call fails with `InvalidResponse` and every later call on that engine fails with `ProviderInternal` ("engine was stopped: an answer arrived for another request; start a new engine").
+- qianqian, joox: a 403 or 404 from an API or lyric request is `Error::Provider` and not retryable (`provider qianqian failed: api request: HTTP 404`); it was the retryable `Error::Network` (`network error: HTTP 404`).
 
 ### Tests
 
 - Clock-dependent tests (cache, artwork, lyrics cache, health, resolve) keep margins of a second or more on both sides of the clock; the TTL cache's earliest-expiry rule is tested without a clock.
 - New tests pin every fix above, including the download engine against a gated local Range server and the LX engine against a real `node` when one is on `PATH`.
 - Every decompression site (kugou KRC, kuwo lyrics, migu containers, qianqian gzip) refuses a 16 MiB expansion; the status faces agree over every `u16` value; `substitute_index` is checked over every subset of the four tiers against every `StreamQuality`; the in-flight bound is pinned at its clamp of 16 (64 workers on a 64-piece plan); `web_url_tier` has a case for every arm; a declared `Content-Length` over the limit is refused on its length before the body is read; the LX engine's timeout test fails at a bound it names instead of hanging.
-- `verify/ledger.tsv` (the `100x verify` ledger): one row per property of the changed logic with its level, and a failing run on a planted defect per row under `verify/red/`; `100x verify status` reruns them. The folder is excluded from the package.
+- LX JS engine (with a `node` on `PATH`): a user source that logs while it works answers every request; output that reaches stdout past the wrapper is dropped; an answer to another request stops the engine; only a response line is an envelope; the answer queue holds 8 and the ninth send waits; the wrapper test pins both redirects by name.
+- qianqian, joox: a 403 and a 404 on the search path are `Error::Provider`, not retryable, after one request.
+- `verify/ledger.tsv` (the `100x verify` ledger): one row per property of the changed logic with its level, and a failing run on a planted defect per row under `verify/red/`; `100x verify status` reruns them. Two rows joined with the second review round (stdout carries the protocol only; the answer queue is bounded), so the ledger has 21 rows and `100x verify mutate` has planted 65 single-edit defects across them; every one is caught, none by a timeout. The folder is excluded from the package.
+
+### Docs
+
+- README (both languages), the transport module docs and `docs/integration/TRANSPORT_DESIGN.md`: nine providers take one handle through `with_transport`; QQ Music and Migu take two through `with_transports`.
+- The README no longer leaves loading a user script to the host (the engine runs it; putting a `JsBridgeProvider` on the engine is host-side), and `docs/LX_JS_BRIDGE.md` says once what the engine may read and has a row on stdout.
 
 ## 0.2.1 (2026-11-22)
 
