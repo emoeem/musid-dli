@@ -13,6 +13,7 @@
 //! fixed literals, not stored sessions — so unlike the other providers this
 //! struct carries no `SessionStore`; the auth-session store has no migu
 //! consumer (AUTH_REGISTRY_DESIGN.md §9.5).
+use crate::inflate::read_bounded;
 use crate::{
     Error, ErrorDetail, Result,
     lrc::parse_lrc,
@@ -305,8 +306,14 @@ fn mg_value_string(value: &Value) -> String {
         .or_else(|| value.as_u64().map(|n| n.to_string()))
         .unwrap_or_default()
 }
-fn format_to_quality(format_type: &str) -> Option<StreamQuality> {
-    match format_type {
+/// The one table from a migu `formatType` to a tier: PQ is 128k, HQ 320k,
+/// SQ FLAC, and the ZQ family is hi-res (ZQ24 is its 24-bit form, ZQ32 is
+/// named by the same sources; no capture here shows either). Every reader
+/// in the module asks this function: the search parser for
+/// `available_qualities`, the resolve match, the candidate tier and the
+/// served-size lookup, so no two of them can disagree about a format.
+fn format_type_quality(format_type: &str) -> Option<StreamQuality> {
+    match format_type.trim() {
         "PQ" => Some(StreamQuality::Low),
         "HQ" => Some(StreamQuality::High),
         "SQ" => Some(StreamQuality::Lossless),
@@ -314,23 +321,17 @@ fn format_to_quality(format_type: &str) -> Option<StreamQuality> {
         _ => None,
     }
 }
-fn quality_to_format(quality: StreamQuality) -> &'static str {
+/// The tier a request asks this provider for: migu has no Standard tier and
+/// no way to ask for "any", so both ride the lowest tier, PQ.
+fn requested_tier(quality: StreamQuality) -> StreamQuality {
     match quality {
-        StreamQuality::Low => "PQ",
-        StreamQuality::High => "HQ",
-        StreamQuality::Lossless => "SQ",
-        StreamQuality::HiRes => "ZQ",
-        _ => "PQ",
+        StreamQuality::Standard | StreamQuality::Unknown => StreamQuality::Low,
+        tier => tier,
     }
 }
-fn format_type_quality(format_type: &str) -> Option<StreamQuality> {
-    match format_type.trim() {
-        "PQ" => Some(StreamQuality::Low),
-        "HQ" => Some(StreamQuality::High),
-        "SQ" => Some(StreamQuality::Lossless),
-        "ZQ" | "ZQ24" => Some(StreamQuality::HiRes),
-        _ => None,
-    }
+/// The tier a format node declares, `None` for a `formatType` off the table.
+fn format_tier(format: &Value) -> Option<StreamQuality> {
+    format_type_quality(format["formatType"].as_str().unwrap_or_default())
 }
 /// Duration arrives as seconds or as `mm:ss` / `hh:mm:ss` text.
 fn duration_seconds(value: &Value) -> u64 {
@@ -406,8 +407,7 @@ fn mg_parse_song(value: &Value) -> Option<Track> {
     let mut qualities = Vec::new();
     if let Some(formats) = formats {
         for format in formats {
-            if let Some(quality) =
-                format_to_quality(format["formatType"].as_str().unwrap_or_default())
+            if let Some(quality) = format_tier(format)
                 && !qualities.contains(&quality)
             {
                 qualities.push(quality);
@@ -483,9 +483,28 @@ impl FileVariant {
     }
 }
 fn format_type_matches(format: &Value, quality: StreamQuality) -> bool {
-    let format_type = format["formatType"].as_str().unwrap_or("");
-    format_type == quality_to_format(quality)
-        || (quality == StreamQuality::HiRes && format_type == "ZQ24")
+    format_tier(format) == Some(requested_tier(quality))
+}
+/// The format that stands in when the resource lists no format for the
+/// requested tier: the closest tier at or below the request, else the lowest
+/// tier above it. A higher tier is served only when nothing lower exists,
+/// and `StreamInfo::quality` reports what was served either way. `None`
+/// when no format names a tier on the table.
+fn substitute_index(formats: &[Value], requested: StreamQuality) -> Option<usize> {
+    let mut below: Option<(usize, StreamQuality)> = None;
+    let mut above: Option<(usize, StreamQuality)> = None;
+    for (index, format) in formats.iter().enumerate() {
+        let Some(tier) = format_tier(format) else {
+            continue;
+        };
+        if tier <= requested && below.is_none_or(|(_, best)| tier > best) {
+            below = Some((index, tier));
+        }
+        if tier > requested && above.is_none_or(|(_, lowest)| tier < lowest) {
+            above = Some((index, tier));
+        }
+    }
+    below.or(above).map(|(index, _)| index)
 }
 fn format_url(format: &Value, variant: FileVariant) -> Option<String> {
     format[variant.url_key()]
@@ -1539,12 +1558,18 @@ impl StreamResolver for MiguProvider {
         let formats = resource_obj["newRateFormats"]
             .as_array()
             .ok_or(Error::NotFound)?;
-        // Target quality first; the remaining formats become candidate URLs.
-        let target_index = formats
+        // The requested tier's format leads when the resource lists it. When
+        // it does not, the closest lower tier stands in
+        // (`substitute_index`) and `quality` reports that tier, where this
+        // used to fail with NotFound beside lower-tier URLs it had already
+        // collected. The remaining formats become candidate URLs.
+        let serving = formats
             .iter()
-            .position(|format| format_type_matches(format, options.quality));
-        let mut ordered: Vec<usize> = target_index.into_iter().collect();
-        ordered.extend((0..formats.len()).filter(|index| Some(*index) != target_index));
+            .position(|format| format_type_matches(format, options.quality))
+            .or_else(|| substitute_index(formats, requested_tier(options.quality)))
+            .ok_or(Error::NotFound)?;
+        let mut ordered: Vec<usize> = vec![serving];
+        ordered.extend((0..formats.len()).filter(|index| *index != serving));
         // Candidates carry the tier and the paired size of the format node
         // they came from: the structured slot (FallbackEndpoint, §2.4) keeps
         // both, so a cross-tier candidate can never inherit the primary's
@@ -1555,14 +1580,14 @@ impl StreamResolver for MiguProvider {
         let mut primary: Option<(String, Option<u64>)> = None;
         for index in ordered {
             let format = &formats[index];
-            let tier = format_type_quality(format["formatType"].as_str().unwrap_or_default());
+            let tier = format_tier(format);
             for variant in FileVariant::ORDER {
                 let Some(url) = format_url(format, variant) else {
                     continue;
                 };
-                // Only the requested tier becomes the primary URL; other tiers
-                // stay candidates so quality never silently downgrades first.
-                if primary.is_none() && Some(index) == target_index {
+                // Only the serving format becomes the primary URL; other tiers
+                // stay candidates so quality never silently changes.
+                if primary.is_none() && index == serving {
                     primary = Some((url.clone(), extract_size(format, variant)));
                 }
                 if !url.trim().is_empty()
@@ -1582,15 +1607,16 @@ impl StreamResolver for MiguProvider {
                 quality: *quality,
             })
             .collect();
-        let mut achieved_quality = options.quality;
+        // The serving format's tier is what the resolve reports until the
+        // served-size probe below names another: it is the requested tier
+        // when the resource lists it, and the standing-in tier otherwise.
+        let mut achieved_quality = format_tier(&formats[serving]).unwrap_or(options.quality);
         let (play_url, declared_size) = match primary {
             Some(resolved) => resolved,
             None => {
                 // Current resourceinfo responses usually carry sizes only; ask
                 // the H5 strategy endpoint, then the 302 listenSong endpoint.
-                let format = target_index
-                    .map(|index| &formats[index])
-                    .ok_or(Error::NotFound)?;
+                let format = &formats[serving];
                 let tone_flag = format["formatType"]
                     .as_str()
                     .map(str::trim)
@@ -1601,7 +1627,7 @@ impl StreamResolver for MiguProvider {
                     .as_str()
                     .map(str::trim)
                     .filter(|value| !value.is_empty())
-                    .unwrap_or(match options.quality {
+                    .unwrap_or(match achieved_quality {
                         StreamQuality::Lossless | StreamQuality::HiRes => "E",
                         _ => "2",
                     })
@@ -1976,13 +2002,13 @@ fn decompress_containers(data: &[u8]) -> Vec<Vec<u8>> {
     }
     results
 }
-fn read_compressed(mut reader: impl Read) -> Option<Vec<u8>> {
-    let mut decoded = Vec::new();
-    reader
-        .read_to_end(&mut decoded)
+/// Decompress a container within the crate's decompression limit
+/// (`inflate::read_bounded`); `None` for an empty result, a broken stream or
+/// one past the limit.
+fn read_compressed(reader: impl Read) -> Option<Vec<u8>> {
+    read_bounded(reader)
         .ok()
-        .filter(|_| !decoded.is_empty())
-        .map(|_| decoded)
+        .filter(|decoded| !decoded.is_empty())
 }
 fn decode_text(data: &[u8]) -> Option<String> {
     if data.starts_with(&[0xff, 0xfe]) {
@@ -2262,6 +2288,81 @@ mod tests {
         let format = json!({"formatType": "ZQ24"});
         assert!(format_type_matches(&format, StreamQuality::HiRes));
         assert!(!format_type_matches(&format, StreamQuality::Lossless));
+    }
+
+    /// One table for every reader: a ZQ32 node is hi-res to the search
+    /// parser, to the resolve match, to the candidate tier and to the
+    /// served-size lookup alike. They used to disagree (the search parser
+    /// listed it, the resolve could not match it and the candidate said
+    /// `None`).
+    #[test]
+    fn every_reader_agrees_on_the_zq_family_and_the_other_formats() {
+        let zq32 = json!({"formatType": "ZQ32", "size": "71123268"});
+        assert_eq!(format_tier(&zq32), Some(StreamQuality::HiRes));
+        assert!(format_type_matches(&zq32, StreamQuality::HiRes));
+        assert!(!format_type_matches(&zq32, StreamQuality::Lossless));
+        assert_eq!(
+            quality_for_size(std::slice::from_ref(&zq32), 71_123_268),
+            Some(StreamQuality::HiRes)
+        );
+        let song = json!({
+            "songId": 3790007, "songName": "晴天",
+            "newRateFormats": [{"formatType": "ZQ32"}, {"formatType": "SQ"}, {"formatType": "PQ"}]
+        });
+        let track = mg_parse_song(&song).unwrap();
+        assert_eq!(
+            track.available_qualities,
+            vec![
+                StreamQuality::HiRes,
+                StreamQuality::Lossless,
+                StreamQuality::Low
+            ]
+        );
+        // The tiers a request can name: no Standard tier and no "any", so
+        // both ride PQ, as they always did.
+        let pq = json!({"formatType": "PQ"});
+        for quality in [
+            StreamQuality::Low,
+            StreamQuality::Standard,
+            StreamQuality::Unknown,
+        ] {
+            assert!(format_type_matches(&pq, quality), "{quality:?}");
+        }
+        assert!(!format_type_matches(&pq, StreamQuality::High));
+        assert_eq!(format_tier(&json!({"formatType": "XX"})), None);
+    }
+
+    #[test]
+    fn a_missing_tier_takes_the_closest_lower_tier_then_the_lowest_above() {
+        let formats = vec![
+            json!({"formatType": "SQ", "url": "http://freetyst.nf.migu.cn/sq.flac"}),
+            json!({"formatType": "PQ", "url": "http://freetyst.nf.migu.cn/pq.mp3"}),
+            json!({"formatType": "HQ", "url": "http://freetyst.nf.migu.cn/hq.mp3"}),
+        ];
+        // No ZQ family node: a hi-res request takes SQ, the closest below.
+        assert_eq!(substitute_index(&formats, StreamQuality::HiRes), Some(0));
+        // At or below the request the highest tier wins, wherever it sits: a
+        // high request takes HQ at the end, not SQ at the front.
+        assert_eq!(substitute_index(&formats, StreamQuality::High), Some(2));
+        assert_eq!(substitute_index(&formats, StreamQuality::Lossless), Some(0));
+        assert_eq!(substitute_index(&formats, StreamQuality::Low), Some(1));
+        // Nothing at or below PQ: a low request takes HQ, the lowest above.
+        assert_eq!(
+            substitute_index(
+                &[formats[0].clone(), formats[2].clone()],
+                StreamQuality::Low
+            ),
+            Some(1)
+        );
+        assert_eq!(
+            substitute_index(
+                &[json!({"formatType": "XX", "url": "http://x/a"})],
+                StreamQuality::High
+            ),
+            None,
+            "no format on the table: nothing to stand in"
+        );
+        assert_eq!(substitute_index(&[], StreamQuality::High), None);
     }
     #[test]
     fn served_size_maps_back_to_the_real_quality() {
@@ -3475,6 +3576,130 @@ mod tests {
             listen.recorded().is_empty(),
             "both formats carry URLs, no strategy/listen traffic"
         );
+    }
+
+    /// The resource lists HQ and SQ and the request is hi-res: SQ stands in
+    /// as the primary with its own tier and size, where this used to answer
+    /// NotFound beside URLs it had already collected.
+    #[tokio::test]
+    async fn a_missing_tier_resolves_on_the_closest_lower_tier() {
+        let (provider, _business, listen) = mocked(
+            MockTransport::script([Ok(json_body(
+                200,
+                r#"{"resource":[{"newRateFormats":[
+                    {"formatType":"HQ","size":"9994661","url":"http://freetyst.nf.migu.cn/hq.mp3"},
+                    {"formatType":"SQ","size":"31529675","url":"http://freetyst.nf.migu.cn/sq.flac"}
+                ]}]}"#,
+            ))]),
+            MockTransport::single(json_body(200, "{}")),
+        );
+        let options = ResolveOptions {
+            quality: StreamQuality::HiRes,
+        };
+        let info = provider.resolve(&stream_track(), &options).await.unwrap();
+        assert_eq!(info.url, "http://freetyst.nf.migu.cn/sq.flac");
+        assert_eq!(info.quality, StreamQuality::Lossless);
+        assert_eq!(info.format, AudioFormat::Flac);
+        assert_eq!(info.content_length, Some(31_529_675));
+        // The size belongs to the standing-in variant, so it is exact and
+        // not the advisory gate of the requested lossless tier.
+        assert!(!info.size_is_advisory);
+        // Both tiers stay candidates in the answer.
+        assert_eq!(info.fallback_endpoints.len(), 2);
+        assert!(
+            listen.recorded().is_empty(),
+            "the standing-in format carries a URL, no strategy/listen traffic"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_tier_resolves_on_the_lowest_tier_when_nothing_lower_exists() {
+        let (provider, _business, listen) = mocked(
+            MockTransport::script([Ok(json_body(
+                200,
+                r#"{"resource":[{"newRateFormats":[
+                    {"formatType":"SQ","size":"31529675","url":"http://freetyst.nf.migu.cn/sq.flac"},
+                    {"formatType":"HQ","size":"9994661","url":"http://freetyst.nf.migu.cn/hq.mp3"}
+                ]}]}"#,
+            ))]),
+            MockTransport::single(json_body(200, "{}")),
+        );
+        let options = ResolveOptions {
+            quality: StreamQuality::Low,
+        };
+        let info = provider.resolve(&stream_track(), &options).await.unwrap();
+        // No PQ node: HQ is served, and the answer says so.
+        assert_eq!(info.url, "http://freetyst.nf.migu.cn/hq.mp3");
+        assert_eq!(info.quality, StreamQuality::High);
+        assert_eq!(info.format, AudioFormat::Mp3);
+        assert_eq!(info.fallback_endpoints.len(), 2);
+        assert!(listen.recorded().is_empty());
+    }
+
+    /// Sizes only: the strategy endpoint is asked for the standing-in tier,
+    /// not for the one the resource does not list.
+    #[tokio::test]
+    async fn a_missing_tier_asks_the_strategy_endpoint_for_the_standing_in_tier() {
+        let payload = r#"{"data":{"url":"http://freetyst.nf.migu.cn/hq.mp3"}}"#;
+        let (provider, _business, listen) = mocked(
+            MockTransport::new(move |request| {
+                let base = request.url.split('?').next().unwrap_or("");
+                match (request.method, base) {
+                    (HttpMethod::Post, RESOURCE_INFO_URL) => Ok(json_body(
+                        200,
+                        r#"{"resource":[{"newRateFormats":[
+                            {"formatType":"PQ","size":"3997991"},
+                            {"formatType":"HQ","size":"9994661"}
+                        ]}]}"#,
+                    )),
+                    (HttpMethod::Get, STRATEGY_URL) => {
+                        assert!(
+                            request.url.contains("toneFlag=HQ"),
+                            "the strategy is asked for the standing-in tier: {}",
+                            request.url
+                        );
+                        assert!(request.url.contains("resourceType=2"));
+                        Ok(bytes_body(200, encrypt_strategy_payload(payload, 0x42)))
+                    }
+                    (HttpMethod::Head, _) => Ok(TransportResponse {
+                        status: 200,
+                        headers: vec![("content-length".to_owned(), "9994661".to_owned())],
+                        url: None,
+                        body: Vec::new(),
+                    }),
+                    other => panic!("unexpected request: {other:?}"),
+                }
+            }),
+            MockTransport::single(json_body(200, "{}")),
+        );
+        let options = ResolveOptions {
+            quality: StreamQuality::Lossless,
+        };
+        let info = provider.resolve(&stream_track(), &options).await.unwrap();
+        assert_eq!(info.url, "http://freetyst.nf.migu.cn/hq.mp3");
+        assert_eq!(info.quality, StreamQuality::High);
+        assert_eq!(info.format, AudioFormat::Mp3);
+        assert!(listen.recorded().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_resource_without_a_known_tier_stays_not_found() {
+        let (provider, business, listen) = mocked(
+            MockTransport::script([Ok(json_body(
+                200,
+                r#"{"resource":[{"newRateFormats":[
+                    {"formatType":"XX","url":"http://freetyst.nf.migu.cn/x.bin"}
+                ]}]}"#,
+            ))]),
+            MockTransport::single(json_body(200, "{}")),
+        );
+        let error = provider
+            .resolve(&stream_track(), &ResolveOptions::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::NotFound), "got: {error}");
+        assert_eq!(business.recorded().len(), 1, "resource info only");
+        assert!(listen.recorded().is_empty());
     }
 
     #[tokio::test]

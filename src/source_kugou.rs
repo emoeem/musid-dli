@@ -6,6 +6,7 @@
 //! session with `token`/`userid`/`KUGOU_API_MID` cookies. QR login, playlists,
 //! albums, artists, charts and link parsing remain pending
 //! (see docs/SOURCE_QQ_MUSIC_AUDIT.md).
+use crate::inflate::read_bounded;
 use crate::{
     Error, ErrorDetail, Result,
     lrc::parse_lrc,
@@ -29,7 +30,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use flate2::read::ZlibDecoder;
 use md5::{Digest, Md5};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, io::Read, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 
 const ID: &str = "kugou";
 const UA_WEB: &str =
@@ -336,10 +337,7 @@ fn decrypt_krc(data: &[u8]) -> Result<String> {
         .enumerate()
         .map(|(index, byte)| byte ^ KRC_XOR_KEY[index % KRC_XOR_KEY.len()])
         .collect();
-    let mut decoder = ZlibDecoder::new(decrypted.as_slice());
-    let mut decoded = Vec::new();
-    decoder
-        .read_to_end(&mut decoded)
+    let decoded = read_bounded(ZlibDecoder::new(decrypted.as_slice()))
         .map_err(|e| perr(format!("KRC zlib decode failed: {e}")))?;
     String::from_utf8(decoded).map_err(|e| perr(format!("KRC utf8 decode failed: {e}")))
 }

@@ -14,6 +14,14 @@ pub mod cache;
 pub mod error;
 pub mod formats;
 pub mod health;
+/// Bounded decompression for the providers that inflate a payload.
+#[cfg(any(
+    feature = "source-kugou",
+    feature = "source-kuwo",
+    feature = "source-migu",
+    feature = "source-qianqian"
+))]
+pub(crate) mod inflate;
 pub(crate) mod lrc;
 pub mod matcher;
 pub mod models;

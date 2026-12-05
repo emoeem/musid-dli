@@ -36,6 +36,7 @@
 
 use crate::{
     Error, ErrorDetail, Result,
+    inflate::read_bounded,
     lrc::parse_lrc,
     models::{
         AudioFormat, LyricDocument, LyricFormat, Playlist, PlaylistCategory, StreamInfo,
@@ -201,16 +202,13 @@ fn perr(message: impl Into<String>) -> Error {
 /// pure function so fixture tests can drive it directly.
 fn decode_signed_body(body: &[u8]) -> Result<Value> {
     let decoded = if body.starts_with(&[0x1f, 0x8b]) {
-        let mut decoder = flate2::read::GzDecoder::new(body);
-        let mut text = Vec::new();
-        std::io::Read::read_to_end(&mut decoder, &mut text).map_err(|error| {
+        read_bounded(flate2::read::GzDecoder::new(body)).map_err(|error| {
             Error::InvalidResponse {
                 provider: Some(ID.into()),
                 code: None,
                 detail: Some(ErrorDetail::new(format!("gzip decode failed: {error}"))),
             }
-        })?;
-        text
+        })?
     } else {
         body.to_vec()
     };
