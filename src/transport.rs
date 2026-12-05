@@ -23,10 +23,12 @@
 //! ## Host transport injection (0.2.1)
 //!
 //! The seam is public: hosts that want their own proxy/timeout budget (or an
-//! entirely custom transport) construct a provider through its
-//! `with_transport` constructor instead of `new()`. Every reqwest-bearing
-//! provider has one, each under its own feature (`source-netease`,
-//! `source-qqmusic`, ...):
+//! entirely custom transport) construct a provider through its transport
+//! constructor instead of `new()`, each under its own feature
+//! (`source-netease`, `source-qqmusic`, ...). Nine providers take one handle
+//! through `with_transport`; QQ Music and Migu take two through
+//! `with_transports`, because their login walk and their listen endpoint
+//! ride a client that must not follow a 302 by itself:
 //!
 //! ```no_run
 //! use musid_dli::{ClientProfile, Http};
@@ -44,11 +46,13 @@
 //! `Http` is a cloneable handle over any [`Transport`] implementation:
 //! [`Http::new`] takes a custom stack (a shared client pool, a gRPC sidecar,
 //! a test mock), and `Box<dyn Transport>` / `Arc<dyn Transport>` are
-//! transports themselves. QQ Music and Migu additionally take a second
-//! handle through `with_transports` (their login/listen faces ride a
-//! separate client). `tests/transport_injection.rs` compiles this
-//! composition for every provider, so a constructor that falls back behind
-//! `#[cfg(test)]` fails the suite instead of the host.
+//! transports themselves. The second handle of QQ Music and Migu
+//! (`QqMusicProvider::with_transports(api, login)`,
+//! `MiguProvider::with_transports(api, listen)`) is built from a
+//! [`ClientProfile`] with `redirect_none: true`, as their `new()` does.
+//! `tests/transport_injection.rs` compiles this composition for every
+//! provider, so a constructor that falls back behind `#[cfg(test)]` fails
+//! the suite instead of the host.
 //!
 //! ## What the transport promises the host
 //!

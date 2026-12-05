@@ -153,9 +153,12 @@ does not already carry through its own row.
 
 The seam went public in 0.2.1: `pub mod transport` plus root re-exports
 (`Http`, `Transport`, `ClientProfile`, `TransportRequest/Response/Error`,
-`HttpMethod`, `MockTransport`) and eleven `pub fn with_transport(s)`
-provider constructors. Hosts inject their proxy/timeout/pool budget through
-a `ClientProfile` (`XxxProvider::with_transport(Http::from_profile(&profile))`)
+`HttpMethod`, `MockTransport`) and eleven public provider constructors: nine
+`pub fn with_transport(Http)`, and `with_transports(Http, Http)` for QQ
+Music (API and login clients) and Migu (API and listen clients), whose
+second handle is built from a `ClientProfile` with `redirect_none: true`.
+Hosts inject their proxy/timeout/pool budget through a `ClientProfile`
+(`XxxProvider::with_transport(Http::from_profile(&profile))`)
 or ride a fully custom transport via `Http::new(my_transport)`. Existing
 `new()` callers and the `SessionStore` builders are untouched; the change is
 purely additive (supersedes the §4 note that the constructors are
@@ -741,7 +744,10 @@ true of the code. What changed, by section:
   `Network`, 429 → `RateLimited`, 5xx → `Unavailable`, anything else →
   `Provider`. The reqwest text inside `Transport(String)` is produced with
   `Error::without_url()`: a provider URL carries a signature, and the old
-  text printed all of it.
+  text printed all of it. Qianqian and JOOX mapped every transport failure
+  to `Error::Network` on their own (review round 2); they go through
+  `into_error` now, so the 404 of a dead endpoint is a `Provider` refusal
+  and not a failure the host resends.
 - **§4.1, "fully buffer the response body".** `ReqwestTransport::send`
   reads at most `DEFAULT_MAX_RESPONSE_BYTES` (16 MiB;
   `Http::from_profile_with_max_body` sets another cap): `Content-Length`
