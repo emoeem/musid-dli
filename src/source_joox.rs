@@ -27,14 +27,15 @@
 //! - **stream/track-detail are dead anonymously**: `web_get_songinfo` answers
 //!   HTTP 404 with an empty body (live-pinned; the 2026-11-17 record had
 //!   empty-body answers). The kbps ladder is ported at upstream parity and
-//!   surfaces the refusal as [`Error::Network`]; it works against the
+//!   surfaces the refusal as [`Error::Provider`] with the status in its text,
+//!   not as a retryable network failure; it works against the
 //!   documented shape (`songinfo_stream.txt`, schema-derived — no live capture
 //!   exists) should the endpoint revive;
 //! - **playlist/album containers are dead anonymously**:
 //!   `/openjoox/v3/playlist` answers nginx 404 on the upstream cache host and
 //!   403 on the api host (live-pinned, `playlist_dead_404.html`);
 //!   `/openjoox/v2/playlist` answers nginx 404 too. The container faces are
-//!   ported at upstream parity and surface the refusal as [`Error::Network`];
+//!   ported at upstream parity and surface the refusal as [`Error::Provider`];
 //! - `JOOX_COOKIE` (upstream api.rs:101-117, an env-var read) maps onto the
 //!   musid-dli session architecture: cookies stored in the [`SessionStore`]
 //!   under the `joox` provider id ride the OpenJOOX requests exactly like the
@@ -60,7 +61,7 @@ use crate::{
         SearchQuery, StreamResolver, TrackSearch,
     },
     session::SessionStore,
-    transport::{ClientProfile, Http, RetryPolicy, TransportError, TransportRequest},
+    transport::{ClientProfile, Http, RetryPolicy, TransportRequest},
 };
 use async_trait::async_trait;
 use base64::Engine;
@@ -174,25 +175,18 @@ impl JooxProvider {
             .header("user-agent", UA_WEB)
             .header("x-forwarded-for", X_FORWARDED_FOR)
     }
-    /// GET through the unified transport layer, mapping every transport
-    /// failure onto [`Error::Network`] with the provider id (the dead-endpoint
-    /// surfaces — songinfo 404, v3 playlist nginx 404 — arrive here).
+    /// GET through the unified transport layer. A connection failure is
+    /// [`Error::Network`]; a status the engine gave up on keeps what it
+    /// means (`Provider`, `Unavailable`, `RateLimited`), so the host does not
+    /// resend a refusal (the dead-endpoint surfaces, songinfo 404 and the v3
+    /// playlist nginx 404, arrive here as `Provider` with the status in the
+    /// text).
     async fn send_get(&self, request: TransportRequest) -> Result<Vec<u8>> {
-        let response = match self.http.send_raw(&request, &RetryPolicy::standard()).await {
-            Ok(response) => response,
-            Err(TransportError::Status(message)) => {
-                return Err(Error::Network {
-                    provider: Some(ID.into()),
-                    detail: Some(ErrorDetail::new(message)),
-                });
-            }
-            Err(error) => {
-                return Err(Error::Network {
-                    provider: Some(ID.into()),
-                    detail: Some(ErrorDetail::new(error.to_string())),
-                });
-            }
-        };
+        let response = self
+            .http
+            .send_raw(&request, &RetryPolicy::standard())
+            .await
+            .map_err(|error| error.into_error(ID, "api request"))?;
         Ok(response.body)
     }
     async fn get_json(&self, request: TransportRequest) -> Result<Value> {
@@ -236,13 +230,13 @@ impl JooxProvider {
     }
     /// Playlist/album container (upstream `playlist_songs` api.rs:171-173;
     /// albums are special playlists upstream, mod.rs:198-213). Live status
-    /// 2026-11-19: nginx 404 — surfaces as [`Error::Network`].
+    /// 2026-11-19: nginx 404 — surfaces as [`Error::Provider`].
     async fn playlist_songs(&self, id: &str) -> Result<Value> {
         self.openjoox_get(OPENJOOX_PLAYLIST, &[("id", id)]).await
     }
     /// Song detail + kbps stream ladder (upstream `fetch_song_detail`
     /// api.rs:261-330). Live status 2026-11-19: HTTP 404 empty body — surfaces
-    /// as [`Error::Network`].
+    /// as [`Error::Provider`].
     async fn fetch_song_detail(&self, song_id: &str) -> Result<SongDetail> {
         let url = format!(
             "{SONG_INFO_API}?songid={}&country=hk&lang=zh_TW&from_type=-1&channel_id=-1&_={}",
@@ -925,7 +919,7 @@ impl LinkResolver for JooxProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::{MockTransport, TransportResponse};
+    use crate::transport::{MockTransport, TransportError, TransportResponse};
     use serde_json::json;
     use std::sync::Arc;
 
@@ -1315,16 +1309,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolve_on_the_dead_songinfo_surfaces_network_error() {
+    async fn resolve_on_the_dead_songinfo_surfaces_a_refusal_not_a_network_error() {
         // Live-pinned 2026-11-19: web_get_songinfo answers HTTP 404 with an
-        // empty body. The ported ladder surfaces the refusal honestly.
+        // empty body. The ported ladder surfaces the refusal honestly, with
+        // its status, and as a refusal: a host that resends a network failure
+        // must not resend this.
         let (provider, mock) = provider_with_script(vec![Ok(mock_json(404, ""))]).await;
         let track = track_with_songid("bLnv0PqDX_qAlIqapc+Okw==");
         let error = provider
             .resolve(&track, &ResolveOptions::default())
             .await
             .expect_err("the dead endpoint must surface an error");
-        assert!(matches!(error, Error::Network { .. }), "got {error:?}");
+        assert!(matches!(error, Error::Provider { .. }), "got {error:?}");
+        assert!(
+            !error.is_retryable(),
+            "a 404 is a refusal, not a failure a resend can fix: {error:?}"
+        );
         assert!(error.provider_id() == Some(ID));
         assert!(error.to_string().contains("HTTP 404"), "got {error}");
         assert_eq!(mock.recorded().len(), 1);
@@ -1496,8 +1496,8 @@ mod tests {
                 .unwrap_err(),
         ] {
             assert!(
-                matches!(error, Error::Network { .. }),
-                "dead container must surface Network, got {error:?}"
+                matches!(error, Error::Provider { .. }) && !error.is_retryable(),
+                "a dead container is a refusal the host must not resend, got {error:?}"
             );
         }
         assert_eq!(mock.recorded().len(), 6);
@@ -1508,6 +1508,41 @@ mod tests {
                     .starts_with("https://cache.api.joox.com/openjoox/v3/playlist?"),
                 "{}",
                 request.url
+            );
+        }
+    }
+
+    /// A refusal keeps its class: a status the engine gave up on is not a
+    /// network failure, so the host does not resend it. A transient status
+    /// (429, 5xx) waits out the retry budget before it surfaces, so its
+    /// class is pinned at the bridge itself, in `transport.rs`.
+    #[tokio::test]
+    async fn a_refusal_status_is_not_a_network_error() {
+        for status in [403u16, 404] {
+            let (provider, mock) = provider_with_script(vec![Ok(mock_json(status, ""))]).await;
+            let error = provider
+                .search(&SearchQuery::new("x"))
+                .await
+                .expect_err("a refusal is a failure");
+            assert_eq!(
+                error.category(),
+                crate::ErrorCategory::Provider,
+                "status {status}: {error}"
+            );
+            assert!(
+                !error.is_retryable(),
+                "status {status}: a refusal is not resent: {error}"
+            );
+            assert_eq!(error.provider_id(), Some(ID), "status {status}");
+            assert_eq!(
+                error.to_string(),
+                format!("provider {ID} failed: api request: HTTP {status}"),
+                "status {status}"
+            );
+            assert_eq!(
+                mock.recorded().len(),
+                1,
+                "status {status}: a refusal is not resent"
             );
         }
     }

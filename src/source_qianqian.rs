@@ -47,7 +47,7 @@ use crate::{
         PlaylistProvider, ResolveOptions, ResolvedLink, SearchPage, SearchQuery, StreamResolver,
         TrackSearch,
     },
-    transport::{ClientProfile, Http, RetryPolicy, TransportError, TransportRequest},
+    transport::{ClientProfile, Http, RetryPolicy, TransportRequest},
 };
 use async_trait::async_trait;
 use md5::{Digest, Md5};
@@ -138,21 +138,14 @@ impl QianqianProvider {
     /// gzip feature.
     async fn signed_get(&self, url: &str) -> Result<Value> {
         let request = self.request(TransportRequest::get(url));
-        let response = match self.http.send_raw(&request, &RetryPolicy::standard()).await {
-            Ok(response) => response,
-            Err(TransportError::Status(message)) => {
-                return Err(Error::Network {
-                    provider: Some(ID.into()),
-                    detail: Some(ErrorDetail::new(message)),
-                });
-            }
-            Err(error) => {
-                return Err(Error::Network {
-                    provider: Some(ID.into()),
-                    detail: Some(ErrorDetail::new(error.to_string())),
-                });
-            }
-        };
+        // A connection failure is `Network`; a status the engine gave up on
+        // keeps what it means (`Provider`, `Unavailable`, `RateLimited`), so
+        // the host does not resend a refusal.
+        let response = self
+            .http
+            .send_raw(&request, &RetryPolicy::standard())
+            .await
+            .map_err(|error| error.into_error(ID, "api request"))?;
         decode_signed_body(&response.body)
     }
     /// Plain GET for the lyric file on the static CDN (upstream lyric.rs:34-43;
@@ -163,10 +156,7 @@ impl QianqianProvider {
             .http
             .send_raw(&request, &RetryPolicy::standard())
             .await
-            .map_err(|error| Error::Network {
-                provider: Some(ID.into()),
-                detail: Some(ErrorDetail::new(error.to_string())),
-            })?;
+            .map_err(|error| error.into_error(ID, "lyric request"))?;
         let text = response.text().trim().to_owned();
         if text.is_empty() {
             return Err(Error::NotFound);
@@ -1044,7 +1034,7 @@ impl LinkResolver for QianqianProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::{HttpMethod, MockTransport, TransportResponse};
+    use crate::transport::{HttpMethod, MockTransport, TransportError, TransportResponse};
     use serde_json::json;
     use std::sync::Arc;
 
@@ -1911,6 +1901,70 @@ mod tests {
         assert!(error.provider_id() == Some(ID));
         assert!(error.to_string().contains("千千音乐歌单分类请求失败"));
         assert_eq!(mock.recorded().len(), 1);
+    }
+
+    /// A refusal keeps its class: a status the engine gave up on is not a
+    /// network failure, so the host does not resend it, on the signed API
+    /// face and on the lyric file face alike. A transient status (429, 5xx)
+    /// waits out the retry budget before it surfaces, so its class is pinned
+    /// at the bridge itself, in `transport.rs`.
+    #[tokio::test]
+    async fn a_refusal_status_is_not_a_network_error() {
+        for status in [403u16, 404] {
+            let (provider, mock) = provider_with_script(vec![Ok(mock_json(status, ""))]).await;
+            let error = provider
+                .search(&SearchQuery::new("x"))
+                .await
+                .expect_err("a refusal is a failure");
+            assert_eq!(
+                error.category(),
+                crate::ErrorCategory::Provider,
+                "status {status}: {error}"
+            );
+            assert!(
+                !error.is_retryable(),
+                "status {status}: a refusal is not resent: {error}"
+            );
+            assert_eq!(error.provider_id(), Some(ID), "status {status}");
+            assert_eq!(
+                error.to_string(),
+                format!("provider {ID} failed: api request: HTTP {status}"),
+                "status {status}"
+            );
+            assert_eq!(
+                mock.recorded().len(),
+                1,
+                "status {status}: a refusal is not resent"
+            );
+        }
+        // The lyric file: the song info answers, the file refuses.
+        let info = r#"{"state":true,"errno":22000,"data":[{"TSID":"T1","title":"歌","lyric":"http://lyrics.example/a.lrc"}]}"#;
+        let (provider, mock) =
+            provider_with_script(vec![Ok(mock_json(200, info)), Ok(mock_json(404, ""))]).await;
+        let track = Track {
+            id: TrackId::new(ID, "T1"),
+            title: "歌".into(),
+            artists: vec![],
+            album: None,
+            album_id: None,
+            duration: None,
+            artwork_url: None,
+            isrc: None,
+            available_qualities: vec![],
+            audio: None,
+            extra: BTreeMap::new(),
+        };
+        let error = provider
+            .lyrics(&track)
+            .await
+            .expect_err("the lyric file refuses");
+        assert_eq!(error.category(), crate::ErrorCategory::Provider, "{error}");
+        assert!(!error.is_retryable(), "{error}");
+        assert_eq!(
+            error.to_string(),
+            format!("provider {ID} failed: lyric request: HTTP 404")
+        );
+        assert_eq!(mock.recorded().len(), 2, "the refusal is not resent");
     }
 
     #[tokio::test]
