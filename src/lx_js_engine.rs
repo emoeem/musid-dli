@@ -847,8 +847,18 @@ process.stdin.on("data", (chunk) => {
         let mut engine = engine_on(&node, &sandbox, &user_source);
         engine.set_timeout(Duration::from_millis(300));
 
+        // The call runs on its own thread: an engine that never answers must
+        // fail this test at a bound it names, not hang it.
         let started = Instant::now();
-        let error = engine.music_url("song", "hang").unwrap_err();
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = engine.music_url("song", "hang").map(|_| ());
+            let _ = sent.send((engine, result));
+        });
+        let (mut engine, result) = received
+            .recv_timeout(Duration::from_secs(8))
+            .expect("the call did not settle within 8 s");
+        let error = result.unwrap_err();
         let waited = started.elapsed();
         assert!(matches!(error, Error::Timeout), "{error:?}");
         assert!(

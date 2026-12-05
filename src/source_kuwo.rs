@@ -3735,6 +3735,23 @@ mod tests {
             web_url_tier("http://kw-web.kuwo.cn/y.mp3"),
             (StreamQuality::Unknown, AudioFormat::Mp3)
         );
+        assert_eq!(
+            web_url_tier("http://kw-web.kuwo.cn/y.WAV"),
+            (StreamQuality::Lossless, AudioFormat::Wav)
+        );
+        // The other lossless codecs name the container and no tier.
+        for (path, format) in [
+            ("y.aac", AudioFormat::Aac),
+            ("y.M4A", AudioFormat::M4a),
+            ("y.ogg", AudioFormat::Ogg),
+            ("y.opus", AudioFormat::Opus),
+        ] {
+            assert_eq!(
+                web_url_tier(&format!("http://kw-web.kuwo.cn/{path}")),
+                (StreamQuality::Unknown, format),
+                "{path}"
+            );
+        }
         assert_eq!(web_url_tier("http://kw-web.kuwo.cn/stream/228908"), unknown);
         assert_eq!(web_url_tier("http://kw-web.kuwo.cn/a.b/stream"), unknown);
         assert_eq!(

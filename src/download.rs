@@ -2560,32 +2560,27 @@ mod http_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test]
-    async fn strict_chunk_mode_keeps_at_most_concurrency_pieces_in_flight() {
-        let gate = Arc::new(tokio::sync::Notify::new());
-        let Some(server) =
-            spawn_gated_server(sample_audio(16 * 1024), Arc::clone(&gate), None).await
-        else {
-            return; // sandbox without loopback listening: skip
-        };
-        let dir = temp_dir("inflight").await;
+    /// Drives one strict-chunk download against the gated server: the first
+    /// wave of `first_wave` pieces is held at the gate and counted once it
+    /// is open, then the gate is opened wave by wave until the download
+    /// ends. Returns the pieces that were open while the first wave waited
+    /// and the bytes written.
+    async fn held_first_wave(
+        engine: DownloadEngine,
+        req: DownloadRequest,
+        server: &GatedServer,
+        gate: &Arc<tokio::sync::Notify>,
+        first_wave: usize,
+    ) -> (usize, u64) {
         let progress = DownloadProgress::new();
-        let mut engine = engine();
-        engine.options.concurrency = 2;
-        let req = gated_chunk_request(&server, &dir.join("chunked.mp3"));
-
         let download = tokio::spawn({
             let progress = Arc::clone(&progress);
             async move { engine.download(&req, &progress).await }
         });
-        // The first wave is two open pieces, held by the gate.
-        wait_for(|| server.open.load(Ordering::SeqCst) >= 2).await;
+        wait_for(|| server.open.load(Ordering::SeqCst) >= first_wave).await;
+        // Time for the engine to start one piece too many, if it would.
         tokio::time::sleep(Duration::from_millis(150)).await;
-        assert_eq!(
-            server.peak.load(Ordering::SeqCst),
-            2,
-            "a third piece was requested while two were still open"
-        );
+        let open = server.peak.load(Ordering::SeqCst);
 
         // Open the gate wave by wave until every piece has been served.
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -2596,7 +2591,27 @@ mod http_tests {
         })
         .await
         .expect("the bounded download never finished");
-        let written = download.await.unwrap().unwrap();
+        (open, download.await.unwrap().unwrap())
+    }
+
+    #[tokio::test]
+    async fn strict_chunk_mode_keeps_at_most_concurrency_pieces_in_flight() {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let Some(server) =
+            spawn_gated_server(sample_audio(16 * 1024), Arc::clone(&gate), None).await
+        else {
+            return; // sandbox without loopback listening: skip
+        };
+        let dir = temp_dir("inflight").await;
+        let mut engine = engine();
+        engine.options.concurrency = 2;
+        let req = gated_chunk_request(&server, &dir.join("chunked.mp3"));
+
+        let (open, written) = held_first_wave(engine, req, &server, &gate, 2).await;
+        assert_eq!(
+            open, 2,
+            "a third piece was requested while two were still open"
+        );
         assert_eq!(written, 16 * 1024);
         assert_eq!(
             std::fs::read(dir.join("chunked.mp3")).unwrap(),
@@ -2608,6 +2623,33 @@ mod http_tests {
             Some(USER_AGENT),
             "the engine must send its own User-Agent"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The bound is `concurrency` up to 16 and 16 above it: 64 workers on a
+    /// 64-piece plan still open no more than 16 pieces at once.
+    #[tokio::test]
+    async fn the_in_flight_bound_is_capped_at_sixteen_pieces() {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let Some(server) =
+            spawn_gated_server(sample_audio(64 * 1024), Arc::clone(&gate), None).await
+        else {
+            return; // sandbox without loopback listening: skip
+        };
+        let dir = temp_dir("inflightcap").await;
+        let mut engine = engine();
+        engine.options.concurrency = 64;
+        let mut req = gated_chunk_request(&server, &dir.join("chunked.mp3"));
+        req.expected_size = Some(64 * 1024);
+
+        let (open, written) = held_first_wave(engine, req, &server, &gate, 16).await;
+        assert_eq!(open, 16, "more than 16 pieces were open at once");
+        assert_eq!(written, 64 * 1024);
+        assert_eq!(
+            std::fs::read(dir.join("chunked.mp3")).unwrap(),
+            sample_audio(64 * 1024)
+        );
+        assert_eq!(server.peak.load(Ordering::SeqCst), 16);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1686,15 +1686,20 @@ mod tests {
             .unwrap();
         assert_eq!(response.body.len(), 1024);
 
-        // A declared body over the limit is refused before it is read.
+        // A declared body over the limit is refused on its length, before a
+        // byte is read: the message names the declared length, not a count
+        // of what was read.
         let addr = serve(head("200 OK", "Content-Length: 65536\r\n") + &"a".repeat(65536));
         let error = http
             .send_once(&TransportRequest::get(format!("http://{addr}/")))
             .await
             .unwrap_err();
-        assert!(
-            matches!(&error, TransportError::Body(text) if text.contains("exceeds the 1024 byte limit")),
-            "{error}"
+        let TransportError::Body(text) = &error else {
+            panic!("expected a body limit error, got {error}")
+        };
+        assert_eq!(
+            text, "response body exceeds the 1024 byte limit (at least 65536 bytes)",
+            "a declared length over the limit is refused before the body is read"
         );
 
         // No Content-Length: the limit holds while the body streams in.
