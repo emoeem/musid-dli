@@ -1,8 +1,10 @@
 use crate::{
-    ErrorCategory, ProviderRegistry, health::ProviderHealthMonitor, models::Track,
-    provider::SearchQuery,
+    ErrorCategory, ProviderRegistry,
+    health::ProviderHealthMonitor,
+    models::Track,
+    provider::{SearchQuery, TrackSearch},
 };
-use futures::future::join_all;
+use futures::{StreamExt, stream};
 use std::{
     collections::HashSet,
     sync::{Arc, atomic::AtomicBool, atomic::Ordering},
@@ -129,6 +131,12 @@ fn into_legacy(result: AggregatedSearch) -> (Vec<Track>, Vec<(String, String)>) 
     )
 }
 
+/// How many provider searches run at once. A registry normally holds the
+/// native providers and a few of the host's own, fewer than this, and then
+/// every search starts together as it always has. Past this size a provider
+/// waits for a free slot instead of every request leaving at the same moment.
+const SEARCH_FANOUT_LIMIT: usize = 256;
+
 async fn aggregate_search_inner(
     registry: &ProviderRegistry,
     query: &SearchQuery,
@@ -136,86 +144,33 @@ async fn aggregate_search_inner(
     health: Option<&ProviderHealthMonitor>,
 ) -> AggregatedSearch {
     let max_pages = options.max_pages.max(1);
-    let jobs = registry.search_providers().map(|provider| {
-        let provider = provider.clone();
-        let query = query.clone();
-        let timeout = options.timeout;
-        let cancel = options.cancel.clone();
-        async move {
-            let id = provider.id().to_owned();
-            if let Some(health) = health
-                && !health.try_acquire(&id)
-            {
-                return (
-                    id.clone(),
-                    Err(ProviderSearchError {
-                        provider: id,
-                        category: ErrorCategory::Unavailable,
-                        message: "provider circuit breaker is open".into(),
-                    }),
-                );
-            }
-            let mut items = Vec::new();
-            let mut failure = None;
-            'pages: for page_index in 0..max_pages {
-                if let Some(cancel) = &cancel
-                    && cancel.is_cancelled()
-                {
-                    // Stop this provider's pagination; whether its already
-                    // gathered items survive is decided once, at the
-                    // aggregate level, after all jobs return.
-                    break 'pages;
-                }
-                let page_query = SearchQuery {
-                    page: query.page + page_index,
-                    ..query.clone()
-                };
-                match tokio::time::timeout(timeout, provider.search(&page_query)).await {
-                    Ok(Ok(page)) => {
-                        let has_more = page.has_more;
-                        let fetched = page.items.len();
-                        if let Some(health) = health {
-                            health.record_success(&id);
-                        }
-                        items.extend(page.items);
-                        if !has_more || fetched == 0 {
-                            break 'pages;
-                        }
-                    }
-                    Ok(Err(error)) => {
-                        let category = error.category();
-                        if let Some(health) = health {
-                            health.record_failure_with_category(&id, category);
-                        }
-                        failure = Some(ProviderSearchError {
-                            provider: id.clone(),
-                            category,
-                            message: error.to_string(),
-                        });
-                        break 'pages;
-                    }
-                    Err(_) => {
-                        if let Some(health) = health {
-                            health.record_failure_with_category(&id, ErrorCategory::Timeout);
-                        }
-                        failure = Some(ProviderSearchError {
-                            provider: id.clone(),
-                            category: ErrorCategory::Timeout,
-                            message: "provider search timed out".into(),
-                        });
-                        break 'pages;
-                    }
-                }
-            }
-            match failure {
-                Some(failure) => (id, Err(failure)),
-                None => (id, Ok(items)),
-            }
-        }
-    });
+    // A provider's job is built when a slot is free, not all of them up
+    // front, and no more than SEARCH_FANOUT_LIMIT run together. The answers
+    // go back into registry order before they are merged: the dedup below
+    // keeps the first track of a kind, so which one that is must not depend
+    // on which provider answered first.
+    let mut answers: Vec<(usize, Result<Vec<Track>, ProviderSearchError>)> =
+        stream::iter(registry.search_providers())
+            .enumerate()
+            .map(|(index, provider)| async move {
+                let result = search_provider(
+                    provider,
+                    query,
+                    max_pages,
+                    options.timeout,
+                    options.cancel.as_ref(),
+                    health,
+                )
+                .await;
+                (index, result)
+            })
+            .buffer_unordered(SEARCH_FANOUT_LIMIT)
+            .collect()
+            .await;
+    answers.sort_by_key(|(index, _)| *index);
     let mut tracks = Vec::new();
     let mut failures = Vec::new();
-    for (_id, result) in join_all(jobs).await {
+    for (_index, result) in answers {
         match result {
             Ok(items) => tracks.extend(items),
             Err(error) => failures.push(error),
@@ -235,6 +190,79 @@ async fn aggregate_search_inner(
         deduplicate_tracks_with_bucket(&mut tracks, options.dedup_duration_bucket_secs);
     }
     AggregatedSearch { tracks, failures }
+}
+
+/// One provider's job: its pages in turn until the source has no more, the
+/// page budget is spent, the caller cancels or a request fails. A health
+/// monitor, when there is one, hears the outcome under the provider's id.
+async fn search_provider(
+    provider: &Arc<dyn TrackSearch>,
+    query: &SearchQuery,
+    max_pages: u32,
+    timeout: Duration,
+    cancel: Option<&SearchCancelToken>,
+    health: Option<&ProviderHealthMonitor>,
+) -> Result<Vec<Track>, ProviderSearchError> {
+    let id = provider.id().to_owned();
+    if let Some(health) = health
+        && !health.try_acquire(&id)
+    {
+        return Err(ProviderSearchError {
+            provider: id,
+            category: ErrorCategory::Unavailable,
+            message: "provider circuit breaker is open".into(),
+        });
+    }
+    let mut items = Vec::new();
+    for page_index in 0..max_pages {
+        if let Some(cancel) = cancel
+            && cancel.is_cancelled()
+        {
+            // Stop this provider's pagination; whether its already gathered
+            // items survive is decided once, at the aggregate level, after
+            // all jobs return.
+            break;
+        }
+        let page_query = SearchQuery {
+            page: query.page + page_index,
+            ..query.clone()
+        };
+        match tokio::time::timeout(timeout, provider.search(&page_query)).await {
+            Ok(Ok(page)) => {
+                let has_more = page.has_more;
+                let fetched = page.items.len();
+                if let Some(health) = health {
+                    health.record_success(&id);
+                }
+                items.extend(page.items);
+                if !has_more || fetched == 0 {
+                    break;
+                }
+            }
+            Ok(Err(error)) => {
+                let category = error.category();
+                if let Some(health) = health {
+                    health.record_failure_with_category(&id, category);
+                }
+                return Err(ProviderSearchError {
+                    provider: id,
+                    category,
+                    message: error.to_string(),
+                });
+            }
+            Err(_) => {
+                if let Some(health) = health {
+                    health.record_failure_with_category(&id, ErrorCategory::Timeout);
+                }
+                return Err(ProviderSearchError {
+                    provider: id,
+                    category: ErrorCategory::Timeout,
+                    message: "provider search timed out".into(),
+                });
+            }
+        }
+    }
+    Ok(items)
 }
 
 /// Conservative dedup: ISRC first; otherwise normalized title/artist and a
@@ -868,6 +896,167 @@ mod health_semantics_tests {
         assert!(
             health.try_acquire("expired"),
             "the circuit stays closed so refresh_session can run"
+        );
+    }
+}
+
+#[cfg(test)]
+mod fanout_tests {
+    use super::*;
+    use crate::provider::{MusicProvider, SearchPage, TrackSearch};
+    use async_trait::async_trait;
+    use std::sync::atomic::AtomicUsize;
+
+    /// What the counting providers saw: how many searches are open now, the
+    /// most that were open together, and the providers in the order they
+    /// answered.
+    #[derive(Clone, Default)]
+    struct Seen {
+        open: Arc<AtomicUsize>,
+        peak: Arc<AtomicUsize>,
+        answered: Arc<std::sync::Mutex<Vec<usize>>>,
+    }
+
+    /// Counts its open searches. Every search yields before it answers, so
+    /// the searches that may run together are open together; `yields` says
+    /// how often, so a provider can be made to answer before one registered
+    /// earlier. With `same_song` every provider answers the one track.
+    struct CountingProvider {
+        id: String,
+        index: usize,
+        yields: usize,
+        same_song: bool,
+        seen: Seen,
+    }
+
+    impl MusicProvider for CountingProvider {
+        fn id(&self) -> &str {
+            &self.id
+        }
+        fn name(&self) -> &str {
+            &self.id
+        }
+    }
+
+    #[async_trait]
+    impl TrackSearch for CountingProvider {
+        async fn search(&self, _query: &SearchQuery) -> crate::Result<SearchPage> {
+            let open = self.seen.open.fetch_add(1, Ordering::SeqCst) + 1;
+            self.seen.peak.fetch_max(open, Ordering::SeqCst);
+            for _ in 0..self.yields {
+                tokio::task::yield_now().await;
+            }
+            self.seen.open.fetch_sub(1, Ordering::SeqCst);
+            self.seen.answered.lock().unwrap().push(self.index);
+            Ok(SearchPage {
+                items: vec![Track {
+                    id: crate::TrackId::new("counting", self.id.clone()),
+                    title: if self.same_song {
+                        "one song".into()
+                    } else {
+                        self.id.clone()
+                    },
+                    artists: vec!["one artist".into()],
+                    album: None,
+                    album_id: None,
+                    duration: None,
+                    artwork_url: None,
+                    isrc: None,
+                    available_qualities: vec![],
+                    audio: None,
+                    extra: Default::default(),
+                }],
+                total: Some(1),
+                has_more: false,
+            })
+        }
+    }
+
+    /// Register `count` providers named `p0000` upwards. The registry keeps
+    /// them by id, so its order is the order they were registered in.
+    /// Provider `i` yields `yields(i)` times before it answers.
+    fn register(
+        registry: &mut ProviderRegistry,
+        count: usize,
+        same_song: bool,
+        yields: impl Fn(usize) -> usize,
+    ) -> Seen {
+        let seen = Seen::default();
+        for index in 0..count {
+            registry.register_search(Arc::new(CountingProvider {
+                id: format!("p{index:04}"),
+                index,
+                yields: yields(index),
+                same_song,
+                seen: seen.clone(),
+            }));
+        }
+        seen
+    }
+
+    /// However many search providers a registry holds, no more than the
+    /// fan-out limit search at once, and every one of them is searched.
+    #[tokio::test]
+    async fn at_most_the_fanout_limit_of_providers_search_at_once() {
+        let count = SEARCH_FANOUT_LIMIT + 3;
+        let mut registry = ProviderRegistry::new();
+        let seen = register(&mut registry, count, false, |_| 1);
+        let options = AggregationOptions {
+            deduplicate: false,
+            ..Default::default()
+        };
+
+        let result = aggregate_search_typed(&registry, &SearchQuery::new("q"), &options).await;
+
+        assert_eq!(
+            seen.peak.load(Ordering::SeqCst),
+            SEARCH_FANOUT_LIMIT,
+            "the limit many searches were open together, and never more"
+        );
+        assert!(result.failures.is_empty(), "{:?}", result.failures);
+        let titles: Vec<String> = result
+            .tracks
+            .iter()
+            .map(|track| track.title.clone())
+            .collect();
+        let expected: Vec<String> = (0..count).map(|index| format!("p{index:04}")).collect();
+        assert_eq!(
+            titles, expected,
+            "every provider answered, in registry order"
+        );
+    }
+
+    /// The providers answer in whatever order they finish; the merged result
+    /// does not follow that order. The dedup keeps the first track of a
+    /// kind, so with every provider answering the same song the one kept is
+    /// the registry's first provider's, although it answered last.
+    #[tokio::test]
+    async fn the_result_keeps_registry_order_whichever_provider_answers_first() {
+        let count = 6;
+        let mut registry = ProviderRegistry::new();
+        // The first registered provider yields the most, so it answers last.
+        let seen = register(&mut registry, count, true, |index| count - index);
+
+        let result = aggregate_search_typed(
+            &registry,
+            &SearchQuery::new("q"),
+            &AggregationOptions::default(),
+        )
+        .await;
+
+        assert_eq!(
+            *seen.answered.lock().unwrap(),
+            (0..count).rev().collect::<Vec<_>>(),
+            "the providers answered last-registered first"
+        );
+        assert_eq!(
+            result.tracks.len(),
+            1,
+            "one of the identical tracks survives the dedup"
+        );
+        assert_eq!(
+            result.tracks[0].id.id, "p0000",
+            "and it is the track of the registry's first provider"
         );
     }
 }
