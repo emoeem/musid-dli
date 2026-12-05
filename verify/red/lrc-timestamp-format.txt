@@ -1,0 +1,30 @@
+# made by 100x verify mutate
+# command: cargo test --locked --all-features --lib -- lrc::tests::timestamps_read_mm_ss_mmm
+# defect: src/lrc.rs:40 edit: the fraction loses a digit
+# exit: 101
+# digest: 02ef2f23d00ab4c5
+FAIL  lrc-timestamp-format. a planted defect made the check fail at src/lrc.rs:40: edit: the fraction loses a digit (exit 101)
+Compiling musid-dli v0.2.1 (<project>)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.85s
+     Running unittests src/lib.rs (<project>/target/debug/deps/musid_dli-e13a151b35e9f436)
+
+running 1 test
+test lrc::tests::timestamps_read_mm_ss_mmm ... FAILED
+
+failures:
+
+---- lrc::tests::timestamps_read_mm_ss_mmm stdout ----
+
+thread 'lrc::tests::timestamps_read_mm_ss_mmm' (2927413) panicked at src/lrc.rs:49:9:
+assertion `left == right` failed
+  left: "00:00.00"
+ right: "00:00.000"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    lrc::tests::timestamps_read_mm_ss_mmm
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 860 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`

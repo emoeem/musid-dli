@@ -25,6 +25,8 @@ Fix round from a second-model review (2026-12-05). No public item is removed and
 - Kuwo: a web-primary stream was labelled `Lossless/Flac` (or `High/Mp3`) although the answer declares no tier; the label now follows what the address itself declares.
 - Migu: three functions mapped a `formatType` to a tier and disagreed (ZQ32 was listed by the search parser and unknown to the resolve); one table answers every reader. A requested tier the resource does not list failed with `NotFound` beside lower-tier URLs the resolve had already collected; the closest tier at or below the request now stands in, else the lowest tier above it.
 - QQ Music: the QR login walk followed any absolute `Location` and sent every harvested cookie to each hop; the walk now ends at the first address outside `qq.com` and makes no request for it.
+- Migu: `substitute_index` compared the raw `StreamQuality` with the tier table, and `Unknown` sorts above every real tier, so a direct call with it stood in with the highest tier on the resource. The request is now heard through `requested_tier` inside the function; the resolve path behaves as before.
+- Download engine: the candidate log line printed the userinfo of a stream URL (`user:password@host`); `url_host` now keeps only what follows the last `@`.
 
 ### Changed behaviour
 
@@ -39,6 +41,8 @@ Fix round from a second-model review (2026-12-05). No public item is removed and
 
 - Clock-dependent tests (cache, artwork, lyrics cache, health, resolve) keep margins of a second or more on both sides of the clock; the TTL cache's earliest-expiry rule is tested without a clock.
 - New tests pin every fix above, including the download engine against a gated local Range server and the LX engine against a real `node` when one is on `PATH`.
+- Every decompression site (kugou KRC, kuwo lyrics, migu containers, qianqian gzip) refuses a 16 MiB expansion; the status faces agree over every `u16` value; `substitute_index` is checked over every subset of the four tiers against every `StreamQuality`; the in-flight bound is pinned at its clamp of 16 (64 workers on a 64-piece plan); `web_url_tier` has a case for every arm; a declared `Content-Length` over the limit is refused on its length before the body is read; the LX engine's timeout test fails at a bound it names instead of hanging.
+- `verify/ledger.tsv` (the `100x verify` ledger): one row per property of the changed logic with its level, and a failing run on a planted defect per row under `verify/red/`; `100x verify status` reruns them. The folder is excluded from the package.
 
 ## 0.2.1 (2026-11-22)
 

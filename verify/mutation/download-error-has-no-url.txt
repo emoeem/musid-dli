@@ -1,0 +1,17 @@
+$ cargo test --locked --all-features --lib -- download::http_tests::network_errors_carry_no_request_url download::tests::url_host_keeps_the_host_and_drops_the_query
+mutate download-error-has-no-url
+files src/download.rs
+planted 2 edits from the list you wrote.
+killed    2. The check failed on a planted defect.
+survived  0. The check passed with the defect in place.
+invalid   0. The edit left code that does not parse, so it was not run.
+score     2 of 2 caught of the defects that ran, 100%.
+
+What this cannot show. A survivor is a defect the check did not notice, or an edit that changes nothing a person could see (an equivalent defect). Only a reader can tell which.
+A count is about the defects planted and says nothing about the ones that were not.
+Edits are single and come from a fixed list, so a defect that needs two is not measured.
+The automatic edits read JavaScript and TypeScript. --edits takes a list of edits for any other language.
+
+every defect
+  killed    src/download.rs:284  edit: the request URL stays in the download error. exit 101
+  killed    src/download.rs:298  edit: the log line prints the userinfo instead of the host. exit 101

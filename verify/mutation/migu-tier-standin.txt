@@ -1,0 +1,19 @@
+$ cargo test --locked --all-features --lib -- source_migu::tests::every_tier_subset_stands_in_by_the_one_rule source_migu::tests::every_reader_agrees_on_the_zq_family_and_the_other_formats source_migu::tests::a_missing_tier_takes_the_closest_lower_tier_then_the_lowest_above
+mutate migu-tier-standin
+files src/source_migu.rs
+planted 4 edits from the list you wrote.
+killed    4. The check failed on a planted defect.
+survived  0. The check passed with the defect in place.
+invalid   0. The edit left code that does not parse, so it was not run.
+score     4 of 4 caught of the defects that ran, 100%.
+
+What this cannot show. A survivor is a defect the check did not notice, or an edit that changes nothing a person could see (an equivalent defect). Only a reader can tell which.
+A count is about the defects planted and says nothing about the ones that were not.
+Edits are single and come from a fixed list, so a defect that needs two is not measured.
+The automatic edits read JavaScript and TypeScript. --edits takes a list of edits for any other language.
+
+every defect
+  killed    src/source_migu.rs:498  edit: the request is compared raw, so Unknown takes the highest tier. exit 101
+  killed    src/source_migu.rs:505  edit: the lowest tier below stands in. exit 101
+  killed    src/source_migu.rs:512  edit: a higher tier stands in before a lower one. exit 101
+  killed    src/source_migu.rs:320  edit: ZQ32 leaves the table. exit 101

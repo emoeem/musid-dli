@@ -1,0 +1,136 @@
+ts	id	event	commit	hash	note	result
+2026-12-05T06:18:39Z	status-faces-agree	add	46d55b6	72fed1d14cc9f1b0	For every u16 status value, DownloadError::is_retryable, retry::classify_http at attempt 0 of a budget of 1 and the crate error from TransportError::into_error(..).is_retryable() all say retry exactly on 408, 429 and 500..=599, and DownloadError::category is Unavailable exactly on 408 and 500..=599.	unchecked
+2026-12-05T06:18:39Z	backoff-one-curve	add	46d55b6	3cc1911a2978549a	download::retry_delay(attempt) is never below 400 ms times 2^min(attempt, 6) capped at 8 s and never above that plus the 250 ms jitter, for attempts 0..=10 and 50, because it is transport::next_delay on the download RetryPolicy; the transport curve itself doubles up to attempt 6, caps at max_delay and keeps its jitter inside its bound.	unchecked
+2026-12-05T06:18:39Z	transport-error-has-no-url	add	46d55b6	ea355721036b8b91	A connection failure raised by reqwest inside ReqwestTransport becomes a TransportError whose text is the failure without the request URL, so no signature or token in the URL's query reaches a host or a log.	unchecked
+2026-12-05T06:18:39Z	transport-body-bounded	add	46d55b6	ea355721036b8b91	A response body longer than max_response_bytes fails with TransportError::Body at that bound, with or without a Content-Length header and before the whole body is held; a body at or under the bound is returned whole.	unchecked
+2026-12-05T06:18:40Z	transport-into-error-keeps-class	add	46d55b6	ea355721036b8b91	TransportError::into_error maps Transport to Error::Network, Status 408 to Network, 429 to RateLimited and 5xx to Unavailable, each retryable, and Build, Api, SessionExpired and every other status to Error::Provider with the label kept in the text.	unchecked
+2026-12-05T06:18:40Z	resolve-answer-usable	add	46d55b6	3c917c2060884ded	resolve_candidates returns only an answer whose URL starts with http:// or https:// and whose expires_at_unix, when it is set, is later than now; any other answer fails its candidate as InvalidResponse, is recorded in the health monitor and the negative cache, is not stored in the stream cache, and the next candidate is tried.	unchecked
+2026-12-05T06:18:40Z	download-inflight-bound	add	46d55b6	747ba40af6c2fc11	In strict chunk mode at most concurrency pieces (clamped to 1..=16) are in flight at any moment, however many pieces the plan holds, and once one piece has failed no further piece starts; the download returns that failure.	unchecked
+2026-12-05T06:18:40Z	download-error-has-no-url	add	46d55b6	747ba40af6c2fc11	A reqwest failure inside the download engine becomes DownloadError::Network with the request URL removed, and url_host returns the host and port and nothing else: no path, query or fragment, and no userinfo.	unchecked
+2026-12-05T06:18:40Z	download-user-agent	add	46d55b6	747ba40af6c2fc11	USER_AGENT, which every request of the download engine sends, is musid-dli/ followed by the crate version.	unchecked
+2026-12-05T06:18:40Z	lx-request-settles	add	46d55b6	2a8df8fd19c822c9	Every call on a NodeJsEngine settles: an answer, or Error::Timeout once timeout has passed without one (the child is then killed and every later call fails at once), or an error naming the exit status and the stderr tail of a child that ended; the user source is the only file the sandboxed wrapper can read. Needs a node on PATH; the node tests are skipped without one.	unchecked
+2026-12-05T06:18:40Z	lx-answer-bounded	add	46d55b6	2a8df8fd19c822c9	read_answer reads at most MAX_ANSWER_BYTES (16 MiB) of one answer line and reports Answer::TooLong past it without reading the rest; a line at or under the limit, with or without a trailing newline, comes back whole, and None marks the end of the output.	unchecked
+2026-12-05T06:18:40Z	inflate-bounded	add	46d55b6	8098c73970cab2bd	read_bounded returns the whole decoded stream at or under MAX_DECOMPRESSED_BYTES (8 MiB), returns InflateError::TooLarge past it while reading no more compressed input than the limit needs, and reports a broken stream as InflateError::Io; every decompression site in the crate (kugou KRC, kuwo lyrics, migu containers, qianqian gzip) goes through it and refuses a 16 MiB expansion.	unchecked
+2026-12-05T06:18:40Z	kuwo-web-tier	add	46d55b6	94c37c24819c8b01	web_url_tier reads the path extension of the address and nothing else: a .flac or .wav path is Lossless with that format, .mp3, .aac, .m4a, .ogg and .opus keep the format with quality Unknown, and any other path is Unknown/Unknown; a web-primary stream reports that pair and never the requested tier.	unchecked
+2026-12-05T06:18:41Z	migu-tier-standin	add	46d55b6	14d74840c5654c7f	For every subset of the four migu tiers (PQ, HQ, SQ, ZQ), in either list order, and every StreamQuality request, substitute_index names the format of the closest tier at or below the request as requested_tier hears it (Standard and Unknown are Low), else the lowest tier above it, else None; format_type_quality maps PQ, HQ, SQ, ZQ, ZQ24 and ZQ32 to Low, High, Lossless, HiRes, HiRes and HiRes and anything else to None.	unchecked
+2026-12-05T06:18:41Z	qq-login-stays-on-qq-com	add	46d55b6	035245b395c62e3a	is_qq_url is true only for an http or https address whose host is qq.com or ends in .qq.com behind a non-empty prefix, with userinfo and a numeric port ignored; the QR login walk makes a request, and sends a cookie, only to such an address: a relative Location is resolved against the current host first and anything else ends the walk before a request is made.	unchecked
+2026-12-05T06:18:41Z	provider-failure-keeps-class	add	46d55b6	521b2e7a4c317613	A transport failure inside a provider is mapped with TransportError::into_error and keeps its class and its label: a connection failure in the bilibili QR poll or short-link expansion is ErrorCategory::Network and retryable, and a 503 from the kugou v3 gateway once the retry budget is spent is ErrorCategory::Unavailable.	unchecked
+2026-12-05T06:18:41Z	provider-host-transport-constructors	add	46d55b6	24cb2d3e0298d7e5	Every native provider's with_transport or with_transports constructor is public outside cfg(test): a host builds each of the eleven providers on an injected transport, and Http::new takes a custom boxed or shared Transport.	unchecked
+2026-12-05T06:18:41Z	lrc-timestamp-format	add	46d55b6	edb07873a53882a9	lrc::format_timestamp(millis) prints minutes, a two-digit seconds field and a three-digit fraction, and never wraps minutes into hours: 0 reads 00:00.000 and 3_661_999 reads 61:01.999.	unchecked
+2026-12-05T06:18:41Z	cache-entry-expiry	add	46d55b6	6b31bb068a3a5c8c	A cache entry is served while its expires_at is in the future and not once it has passed: the TTL cache by its TTL, the stream cache by the shorter of the TTL and the URL expiry (no expiry means the full TTL), the negative cache by provider and category; at capacity an expired entry goes first, else the entry that expires earliest.	unchecked
+2026-12-05T06:18:45Z	status-faces-agree	run	46d55b6	72fed1d14cc9f1b0	exit 0, 0.2 s	holds
+2026-12-05T06:18:46Z	backoff-one-curve	run	46d55b6	3cc1911a2978549a	exit 0, 0.2 s	holds
+2026-12-05T06:18:46Z	transport-error-has-no-url	run	46d55b6	ea355721036b8b91	exit 0, 0.2 s	holds
+2026-12-05T06:18:46Z	transport-body-bounded	run	46d55b6	ea355721036b8b91	exit 0, 0.2 s	holds
+2026-12-05T06:18:46Z	transport-into-error-keeps-class	run	46d55b6	ea355721036b8b91	exit 0, 0.2 s	holds
+2026-12-05T06:18:46Z	resolve-answer-usable	run	46d55b6	3c917c2060884ded	exit 0, 0.2 s	holds
+2026-12-05T06:18:46Z	download-inflight-bound	run	46d55b6	747ba40af6c2fc11	exit 0, 0.4 s	holds
+2026-12-05T06:18:47Z	download-error-has-no-url	run	46d55b6	747ba40af6c2fc11	exit 0, 0.2 s	holds
+2026-12-05T06:18:47Z	download-user-agent	run	46d55b6	747ba40af6c2fc11	exit 0, 0.2 s	holds
+2026-12-05T06:18:47Z	lx-request-settles	run	46d55b6	2a8df8fd19c822c9	exit 0, 0.5 s	holds
+2026-12-05T06:18:48Z	lx-answer-bounded	run	46d55b6	2a8df8fd19c822c9	exit 0, 0.2 s	holds
+2026-12-05T06:18:48Z	inflate-bounded	run	46d55b6	8098c73970cab2bd	exit 0, 0.9 s	holds
+2026-12-05T06:18:49Z	kuwo-web-tier	run	46d55b6	94c37c24819c8b01	exit 0, 0.2 s	holds
+2026-12-05T06:18:49Z	migu-tier-standin	run	46d55b6	14d74840c5654c7f	exit 0, 0.2 s	holds
+2026-12-05T06:18:49Z	qq-login-stays-on-qq-com	run	46d55b6	035245b395c62e3a	exit 0, 0.2 s	holds
+2026-12-05T06:18:49Z	provider-failure-keeps-class	run	46d55b6	521b2e7a4c317613	exit 0, 0.2 s	holds
+2026-12-05T06:18:49Z	provider-host-transport-constructors	run	46d55b6	24cb2d3e0298d7e5	exit 0, 0.2 s	holds
+2026-12-05T06:18:50Z	lrc-timestamp-format	run	46d55b6	edb07873a53882a9	exit 0, 0.2 s	holds
+2026-12-05T06:18:50Z	cache-entry-expiry	run	46d55b6	6b31bb068a3a5c8c	exit 0, 2.7 s	holds
+2026-12-05T06:21:43Z	download-user-agent	mutate	46d55b6	747ba40af6c2fc11	killed 1, survived 0, invalid 0. 1 planted. Report in verify/mutation/download-user-agent.txt	killed 1 of 1
+2026-12-05T06:22:04Z	waived-src-artwork-rs	waive	46d55b6		This round changed only the test module of each file (clock margins on the sleeps, commit 6a6388c); the code above the tests is the same as on main, so the round added no logic to state.	waived
+2026-12-05T06:22:04Z	waived-src-health-rs	waive	46d55b6		This round changed only the test module of each file (clock margins on the sleeps, commit 6a6388c); the code above the tests is the same as on main, so the round added no logic to state.	waived
+2026-12-05T06:22:04Z	waived-src-lyrics-cache-rs	waive	46d55b6		This round changed only the test module of each file (clock margins on the sleeps, commit 6a6388c); the code above the tests is the same as on main, so the round added no logic to state.	waived
+2026-12-05T06:22:04Z	waived-src-lib-rs	waive	46d55b6		Module declarations and their doc comments only: the new inflate module behind its four features. Nothing to state.	waived
+2026-12-05T06:22:21Z	backoff-one-curve	mutate	46d55b6	3cc1911a2978549a	killed 4, survived 0, invalid 0. 4 planted. Report in verify/mutation/backoff-one-curve.txt	killed 4 of 4
+2026-12-05T06:23:06Z	cache-entry-expiry	mutate	46d55b6	6b31bb068a3a5c8c	killed 3, survived 0, invalid 0. 3 planted. Report in verify/mutation/cache-entry-expiry.txt	killed 3 of 3
+2026-12-05T06:23:28Z	download-error-has-no-url	mutate	46d55b6	747ba40af6c2fc11	killed 2, survived 0, invalid 0. 2 planted. Report in verify/mutation/download-error-has-no-url.txt	killed 2 of 2
+2026-12-05T06:27:56Z	download-inflight-bound	mutate	46d55b6	747ba40af6c2fc11	killed 2, survived 1, invalid 0. 3 planted. Report in verify/mutation/download-inflight-bound.txt	killed 2 of 3
+2026-12-05T06:29:02Z	inflate-bounded	mutate	46d55b6	8098c73970cab2bd	killed 6, survived 0, invalid 0. 6 planted. Report in verify/mutation/inflate-bounded.txt	killed 6 of 6
+2026-12-05T06:29:32Z	kuwo-web-tier	mutate	46d55b6	94c37c24819c8b01	killed 2, survived 1, invalid 0. 3 planted. Report in verify/mutation/kuwo-web-tier.txt	killed 2 of 3
+2026-12-05T06:29:54Z	lrc-timestamp-format	mutate	46d55b6	edb07873a53882a9	killed 2, survived 0, invalid 0. 2 planted. Report in verify/mutation/lrc-timestamp-format.txt	killed 2 of 2
+2026-12-05T06:30:18Z	lx-answer-bounded	mutate	46d55b6	2a8df8fd19c822c9	killed 2, survived 0, invalid 0. 2 planted. Report in verify/mutation/lx-answer-bounded.txt	killed 2 of 2
+2026-12-05T06:31:38Z	lx-request-settles	mutate	46d55b6	2a8df8fd19c822c9	killed 3 (1 by a timeout), survived 0, invalid 0. 3 planted. Report in verify/mutation/lx-request-settles.txt	killed 3 of 3
+2026-12-05T06:32:08Z	migu-tier-standin	mutate	46d55b6	14d74840c5654c7f	killed 4, survived 0, invalid 0. 4 planted. Report in verify/mutation/migu-tier-standin.txt	killed 4 of 4
+2026-12-05T06:32:34Z	provider-failure-keeps-class	mutate	46d55b6	521b2e7a4c317613	killed 3, survived 0, invalid 0. 3 planted. Report in verify/mutation/provider-failure-keeps-class.txt	killed 3 of 3
+2026-12-05T06:32:55Z	provider-host-transport-constructors	mutate	46d55b6	24cb2d3e0298d7e5	killed 3, survived 0, invalid 0. 3 planted. Report in verify/mutation/provider-host-transport-constructors.txt	killed 3 of 3
+2026-12-05T06:33:23Z	qq-login-stays-on-qq-com	mutate	46d55b6	035245b395c62e3a	killed 3, survived 0, invalid 0. 3 planted. Report in verify/mutation/qq-login-stays-on-qq-com.txt	killed 3 of 3
+2026-12-05T06:33:50Z	resolve-answer-usable	mutate	46d55b6	3c917c2060884ded	killed 3, survived 0, invalid 0. 3 planted. Report in verify/mutation/resolve-answer-usable.txt	killed 3 of 3
+2026-12-05T06:34:14Z	status-faces-agree	mutate	46d55b6	72fed1d14cc9f1b0	killed 3, survived 0, invalid 0. 3 planted. Report in verify/mutation/status-faces-agree.txt	killed 3 of 3
+2026-12-05T06:34:40Z	transport-body-bounded	mutate	46d55b6	ea355721036b8b91	killed 2, survived 1, invalid 0. 3 planted. Report in verify/mutation/transport-body-bounded.txt	killed 2 of 3
+2026-12-05T06:34:59Z	transport-error-has-no-url	mutate	46d55b6	ea355721036b8b91	killed 1, survived 0, invalid 0. 1 planted. Report in verify/mutation/transport-error-has-no-url.txt	killed 1 of 1
+2026-12-05T06:35:24Z	transport-into-error-keeps-class	mutate	46d55b6	ea355721036b8b91	killed 3, survived 0, invalid 0. 3 planted. Report in verify/mutation/transport-into-error-keeps-class.txt	killed 3 of 3
+2026-12-05T06:38:52Z	download-inflight-bound	amend	fd97bee	3411f8fc1e00ee99	was {"property":"In strict chunk mode at most concurrency pieces (clamped to 1..=16) are in flight at any moment, however many pieces the plan holds, and once one piece has failed no further piece starts; the download returns that failure.","covers":"src/download.rs","command":"cargo test --locked --all-features --lib -- download::http_tests::strict_chunk_mode_keeps_at_most_concurrency_pieces_in_flight download::http_tests::a_failed_piece_ends_the_download_without_starting_the_rest","level":"sampled"} evidence: commit fd97bee: the planted defect clamp(1, 64) survived because no case asked for more than 16 workers; the_in_flight_bound_is_capped_at_sixteen_pieces now pins the clamp	unchecked
+2026-12-05T06:38:52Z	status-faces-agree	run	fd97bee	f2dd3d64ecb1dd09	exit 0, 0.2 s	holds
+2026-12-05T06:38:53Z	backoff-one-curve	run	fd97bee	a56cbbfa66e14b07	exit 0, 0.2 s	holds
+2026-12-05T06:38:53Z	transport-error-has-no-url	run	fd97bee	00b57619472e2a79	exit 0, 0.2 s	holds
+2026-12-05T06:38:53Z	transport-body-bounded	run	fd97bee	00b57619472e2a79	exit 0, 0.2 s	holds
+2026-12-05T06:38:53Z	transport-into-error-keeps-class	run	fd97bee	00b57619472e2a79	exit 0, 0.2 s	holds
+2026-12-05T06:38:53Z	resolve-answer-usable	run	fd97bee	3c917c2060884ded	exit 0, 0.2 s	holds
+2026-12-05T06:38:53Z	download-inflight-bound	run	fd97bee	3411f8fc1e00ee99	exit 0, 0.4 s	holds
+2026-12-05T06:38:54Z	download-error-has-no-url	run	fd97bee	3411f8fc1e00ee99	exit 0, 0.2 s	holds
+2026-12-05T06:38:54Z	download-user-agent	run	fd97bee	3411f8fc1e00ee99	exit 0, 0.2 s	holds
+2026-12-05T06:38:54Z	lx-request-settles	run	fd97bee	4c49d5febbdb59cb	exit 0, 0.5 s	holds
+2026-12-05T06:38:55Z	lx-answer-bounded	run	fd97bee	4c49d5febbdb59cb	exit 0, 0.2 s	holds
+2026-12-05T06:38:55Z	inflate-bounded	run	fd97bee	160bf746d88a9b80	exit 0, 1 s	holds
+2026-12-05T06:38:56Z	kuwo-web-tier	run	fd97bee	0f1bcd873486c6a6	exit 0, 0.2 s	holds
+2026-12-05T06:38:56Z	migu-tier-standin	run	fd97bee	14d74840c5654c7f	exit 0, 0.2 s	holds
+2026-12-05T06:38:56Z	qq-login-stays-on-qq-com	run	fd97bee	035245b395c62e3a	exit 0, 0.2 s	holds
+2026-12-05T06:38:56Z	provider-failure-keeps-class	run	fd97bee	521b2e7a4c317613	exit 0, 0.2 s	holds
+2026-12-05T06:38:56Z	provider-host-transport-constructors	run	fd97bee	92fa60965d3776e2	exit 0, 0.2 s	holds
+2026-12-05T06:38:57Z	lrc-timestamp-format	run	fd97bee	edb07873a53882a9	exit 0, 0.2 s	holds
+2026-12-05T06:38:57Z	cache-entry-expiry	run	fd97bee	6b31bb068a3a5c8c	exit 0, 2.7 s	holds
+2026-12-05T06:39:13Z	status-faces-agree	sync	fd97bee	f2dd3d64ecb1dd09	Read the diff of fd97bee: in src/download.rs and src/transport.rs every hunk is inside a test module. is_transient_status, classify_http, is_retryable, category and into_error did not change, and the row's command passes on the code as it is.	holds
+2026-12-05T06:39:13Z	backoff-one-curve	sync	fd97bee	a56cbbfa66e14b07	Read the diff of fd97bee: in src/download.rs and src/transport.rs every hunk is inside a test module. next_delay and the download RetryPolicy did not change, and the row's command passes on the code as it is.	holds
+2026-12-05T06:39:13Z	transport-error-has-no-url	sync	fd97bee	00b57619472e2a79	Read the diff of fd97bee in src/transport.rs: the only hunk is the assertion of response_body_is_bounded inside mod tests, which now pins the declared-length message. read_bounded and the code this row is about did not change, and the row's command passes on the code as it is.	holds
+2026-12-05T06:39:13Z	transport-body-bounded	sync	fd97bee	00b57619472e2a79	Read the diff of fd97bee in src/transport.rs: the only hunk is the assertion of response_body_is_bounded inside mod tests, which now pins the declared-length message. read_bounded and the code this row is about did not change, and the row's command passes on the code as it is.	holds
+2026-12-05T06:39:13Z	transport-into-error-keeps-class	sync	fd97bee	00b57619472e2a79	Read the diff of fd97bee in src/transport.rs: the only hunk is the assertion of response_body_is_bounded inside mod tests, which now pins the declared-length message. read_bounded and the code this row is about did not change, and the row's command passes on the code as it is.	holds
+2026-12-05T06:39:13Z	download-error-has-no-url	sync	fd97bee	3411f8fc1e00ee99	Read the diff of fd97bee in src/download.rs: every hunk is inside mod http_tests (the held_first_wave helper, the 64-worker case, the refactor of the 2-worker case). download_ranges and the helpers this row is about did not change, and the row's command passes on the code as it is.	holds
+2026-12-05T06:39:13Z	download-user-agent	sync	fd97bee	3411f8fc1e00ee99	Read the diff of fd97bee in src/download.rs: every hunk is inside mod http_tests (the held_first_wave helper, the 64-worker case, the refactor of the 2-worker case). download_ranges and the helpers this row is about did not change, and the row's command passes on the code as it is.	holds
+2026-12-05T06:39:13Z	lx-request-settles	sync	fd97bee	4c49d5febbdb59cb	Read the diff of fd97bee in src/lx_js_engine.rs: the only hunk is in a_handler_that_never_answers_times_out_and_stops_the_engine inside mod node_tests, which now runs the call on its own thread. read_response, start and the rest of the engine did not change, and the row's command passes on the code as it is.	holds
+2026-12-05T06:39:14Z	lx-answer-bounded	sync	fd97bee	4c49d5febbdb59cb	Read the diff of fd97bee in src/lx_js_engine.rs: the only hunk is in a_handler_that_never_answers_times_out_and_stops_the_engine inside mod node_tests, which now runs the call on its own thread. read_response, start and the rest of the engine did not change, and the row's command passes on the code as it is.	holds
+2026-12-05T06:39:14Z	inflate-bounded	sync	fd97bee	160bf746d88a9b80	Read the diff of fd97bee: its hunks in src/source_kuwo.rs are inside mod tests and touch no decompression site. inflate::read_bounded and the four sites this row is about did not change, and the row's command passes on the code as it is.	holds
+2026-12-05T06:39:14Z	kuwo-web-tier	sync	fd97bee	0f1bcd873486c6a6	Read the diff of fd97bee in src/source_kuwo.rs: the only hunk adds the wav, aac, m4a, ogg and opus cases to web_url_tier_reads_the_address_and_nothing_else inside mod tests. web_url_tier and the resolve did not change, and the row's command passes on the code as it is.	holds
+2026-12-05T06:39:14Z	provider-host-transport-constructors	sync	fd97bee	92fa60965d3776e2	Read the diff of fd97bee: in src/transport.rs the only hunk is an assertion inside mod tests. No provider constructor and Http::new did not change, and the row's command passes on the code as it is.	holds
+2026-12-05T06:40:16Z	download-inflight-bound	mutate	fd97bee	3411f8fc1e00ee99	killed 3, survived 0, invalid 0. 3 planted. Report in verify/mutation/download-inflight-bound.txt	killed 3 of 3
+2026-12-05T06:40:47Z	kuwo-web-tier	mutate	fd97bee	0f1bcd873486c6a6	killed 3, survived 0, invalid 0. 3 planted. Report in verify/mutation/kuwo-web-tier.txt	killed 3 of 3
+2026-12-05T06:41:31Z	lx-request-settles	mutate	fd97bee	4c49d5febbdb59cb	killed 3, survived 0, invalid 0. 3 planted. Report in verify/mutation/lx-request-settles.txt	killed 3 of 3
+2026-12-05T06:42:03Z	transport-body-bounded	mutate	fd97bee	00b57619472e2a79	killed 3, survived 0, invalid 0. 3 planted. Report in verify/mutation/transport-body-bounded.txt	killed 3 of 3
+2026-12-05T06:42:22Z	status-faces-agree	run	fd97bee	f2dd3d64ecb1dd09	exit 0, 0.2 s	holds
+2026-12-05T06:42:23Z	backoff-one-curve	run	fd97bee	a56cbbfa66e14b07	exit 0, 0.2 s	holds
+2026-12-05T06:42:23Z	transport-error-has-no-url	run	fd97bee	00b57619472e2a79	exit 0, 0.2 s	holds
+2026-12-05T06:42:23Z	transport-body-bounded	run	fd97bee	00b57619472e2a79	exit 101, 0.2 s	broken
+2026-12-05T06:42:23Z	transport-into-error-keeps-class	run	fd97bee	00b57619472e2a79	exit 0, 0.2 s	holds
+2026-12-05T06:42:23Z	resolve-answer-usable	run	fd97bee	3c917c2060884ded	exit 0, 0.2 s	holds
+2026-12-05T06:42:23Z	download-inflight-bound	run	fd97bee	3411f8fc1e00ee99	exit 0, 0.4 s	holds
+2026-12-05T06:42:24Z	download-error-has-no-url	run	fd97bee	3411f8fc1e00ee99	exit 0, 0.2 s	holds
+2026-12-05T06:42:24Z	download-user-agent	run	fd97bee	3411f8fc1e00ee99	exit 0, 0.2 s	holds
+2026-12-05T06:42:24Z	lx-request-settles	run	fd97bee	4c49d5febbdb59cb	exit 0, 0.5 s	holds
+2026-12-05T06:42:25Z	lx-answer-bounded	run	fd97bee	4c49d5febbdb59cb	exit 0, 0.3 s	holds
+2026-12-05T06:42:25Z	inflate-bounded	run	fd97bee	160bf746d88a9b80	exit 0, 0.9 s	holds
+2026-12-05T06:42:26Z	kuwo-web-tier	run	fd97bee	0f1bcd873486c6a6	exit 0, 0.2 s	holds
+2026-12-05T06:42:26Z	migu-tier-standin	run	fd97bee	14d74840c5654c7f	exit 0, 0.2 s	holds
+2026-12-05T06:42:26Z	qq-login-stays-on-qq-com	run	fd97bee	035245b395c62e3a	exit 0, 0.2 s	holds
+2026-12-05T06:42:26Z	provider-failure-keeps-class	run	fd97bee	521b2e7a4c317613	exit 0, 0.2 s	holds
+2026-12-05T06:42:27Z	provider-host-transport-constructors	run	fd97bee	92fa60965d3776e2	exit 0, 0.2 s	holds
+2026-12-05T06:42:27Z	lrc-timestamp-format	run	fd97bee	edb07873a53882a9	exit 0, 0.2 s	holds
+2026-12-05T06:42:27Z	cache-entry-expiry	run	fd97bee	6b31bb068a3a5c8c	exit 0, 2.7 s	holds
+2026-12-05T06:45:14Z	status-faces-agree	run	fd97bee	f2dd3d64ecb1dd09	exit 0, 20 s	holds
+2026-12-05T06:45:34Z	backoff-one-curve	run	fd97bee	a56cbbfa66e14b07	exit 0, 0.2 s	holds
+2026-12-05T06:45:34Z	transport-error-has-no-url	run	fd97bee	00b57619472e2a79	exit 0, 0.2 s	holds
+2026-12-05T06:45:34Z	transport-body-bounded	run	fd97bee	00b57619472e2a79	exit 0, 0.2 s	holds
+2026-12-05T06:45:35Z	transport-into-error-keeps-class	run	fd97bee	00b57619472e2a79	exit 0, 0.2 s	holds
+2026-12-05T06:45:35Z	resolve-answer-usable	run	fd97bee	3c917c2060884ded	exit 0, 0.2 s	holds
+2026-12-05T06:45:35Z	download-inflight-bound	run	fd97bee	3411f8fc1e00ee99	exit 0, 0.4 s	holds
+2026-12-05T06:45:35Z	download-error-has-no-url	run	fd97bee	3411f8fc1e00ee99	exit 0, 0.2 s	holds
+2026-12-05T06:45:35Z	download-user-agent	run	fd97bee	3411f8fc1e00ee99	exit 0, 0.2 s	holds
+2026-12-05T06:45:36Z	lx-request-settles	run	fd97bee	4c49d5febbdb59cb	exit 0, 0.5 s	holds
+2026-12-05T06:45:36Z	lx-answer-bounded	run	fd97bee	4c49d5febbdb59cb	exit 0, 0.2 s	holds
+2026-12-05T06:45:36Z	inflate-bounded	run	fd97bee	160bf746d88a9b80	exit 0, 0.9 s	holds
+2026-12-05T06:45:37Z	kuwo-web-tier	run	fd97bee	0f1bcd873486c6a6	exit 0, 0.2 s	holds
+2026-12-05T06:45:37Z	migu-tier-standin	run	fd97bee	14d74840c5654c7f	exit 0, 0.2 s	holds
+2026-12-05T06:45:38Z	qq-login-stays-on-qq-com	run	fd97bee	035245b395c62e3a	exit 0, 0.2 s	holds
+2026-12-05T06:45:38Z	provider-failure-keeps-class	run	fd97bee	521b2e7a4c317613	exit 0, 0.2 s	holds
+2026-12-05T06:45:38Z	provider-host-transport-constructors	run	fd97bee	92fa60965d3776e2	exit 0, 14.8 s	holds
+2026-12-05T06:45:53Z	lrc-timestamp-format	run	fd97bee	edb07873a53882a9	exit 0, 0.2 s	holds
+2026-12-05T06:45:53Z	cache-entry-expiry	run	fd97bee	6b31bb068a3a5c8c	exit 0, 2.7 s	holds

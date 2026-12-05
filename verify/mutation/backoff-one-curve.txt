@@ -1,0 +1,19 @@
+$ cargo test --locked --all-features --lib -- download::tests::piece_retry_delay_follows_the_shared_backoff_curve transport::tests::exponential_backoff_grows_and_caps transport::tests::jitter_stays_bounded transport::tests::retry_after_header_is_respected_and_capped
+mutate backoff-one-curve
+files src/download.rs, src/transport.rs
+planted 4 edits from the list you wrote.
+killed    4. The check failed on a planted defect.
+survived  0. The check passed with the defect in place.
+invalid   0. The edit left code that does not parse, so it was not run.
+score     4 of 4 caught of the defects that ran, 100%.
+
+What this cannot show. A survivor is a defect the check did not notice, or an edit that changes nothing a person could see (an equivalent defect). Only a reader can tell which.
+A count is about the defects planted and says nothing about the ones that were not.
+Edits are single and come from a fixed list, so a defect that needs two is not measured.
+The automatic edits read JavaScript and TypeScript. --edits takes a list of edits for any other language.
+
+every defect
+  killed    src/download.rs:1189  edit: the piece backoff starts below the shared curve. exit 101
+  killed    src/transport.rs:423  edit: the curve stops doubling one attempt early. exit 101
+  killed    src/transport.rs:427  edit: the curve caps at twice max_delay. exit 101
+  killed    src/download.rs:1190  edit: the piece backoff caps at half the curve. exit 101

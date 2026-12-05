@@ -1,0 +1,38 @@
+# made by 100x verify mutate
+# command: cargo test --locked --all-features --lib -- source_qqmusic::tests::only_http_addresses_on_qq_com_count_as_qq_urls source_qqmusic::tests::the_login_walk_never_leaves_the_qq_com_domain source_qqmusic::tests::a_login_walk_that_starts_off_domain_makes_no_request source_qqmusic::tests::resolves_relative_redirects_against_the_current_host source_qqmusic::tests::qq_qr_login_walks_redirect_hops_and_harvests_cookies
+# defect: src/source_qqmusic.rs:2012 edit: the walk follows a Location off qq.com
+# exit: 101
+# digest: 427a3ee2b0205e1b
+FAIL  qq-login-stays-on-qq-com. a planted defect made the check fail at src/source_qqmusic.rs:2012: edit: the walk follows a Location off qq.com (exit 101)
+Compiling musid-dli v0.2.1 (<project>)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.44s
+     Running unittests src/lib.rs (<project>/target/debug/deps/musid_dli-e13a151b35e9f436)
+
+running 5 tests
+test source_qqmusic::tests::resolves_relative_redirects_against_the_current_host ... ok
+test source_qqmusic::tests::only_http_addresses_on_qq_com_count_as_qq_urls ... ok
+test source_qqmusic::tests::a_login_walk_that_starts_off_domain_makes_no_request ... FAILED
+test source_qqmusic::tests::the_login_walk_never_leaves_the_qq_com_domain ... FAILED
+test source_qqmusic::tests::qq_qr_login_walks_redirect_hops_and_harvests_cookies ... ok
+
+failures:
+
+---- source_qqmusic::tests::a_login_walk_that_starts_off_domain_makes_no_request stdout ----
+
+thread 'source_qqmusic::tests::a_login_walk_that_starts_off_domain_makes_no_request' (2935497) panicked at src/source_qqmusic.rs:2603:13:
+no request expected, got https://evil.example/first?sig=QRSIG_VALUE
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- source_qqmusic::tests::the_login_walk_never_leaves_the_qq_com_domain stdout ----
+
+thread 'source_qqmusic::tests::the_login_walk_never_leaves_the_qq_com_domain' (2935501) panicked at src/source_qqmusic.rs:2563:13:
+the walk left qq.com: https://evil.example/steal
+
+
+failures:
+    source_qqmusic::tests::a_login_walk_that_starts_off_domain_makes_no_request
+    source_qqmusic::tests::the_login_walk_never_leaves_the_qq_com_domain
+
+test result: FAILED. 3 passed; 2 failed; 0 ignored; 0 measured; 856 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`

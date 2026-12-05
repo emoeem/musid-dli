@@ -1,0 +1,29 @@
+# made by 100x verify mutate
+# command: cargo test --locked --all-features --lib -- lx_js_engine::tests::an_answer_past_the_limit_is_not_buffered lx_js_engine::tests::answers_are_read_one_line_at_a_time
+# defect: src/lx_js_engine.rs:125 edit: an answer line is read without a limit
+# exit: 101
+# digest: d6232d5cdb51860d
+FAIL  lx-answer-bounded. a planted defect made the check fail at src/lx_js_engine.rs:125: edit: an answer line is read without a limit (exit 101)
+Compiling musid-dli v0.2.1 (<project>)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.98s
+     Running unittests src/lib.rs (<project>/target/debug/deps/musid_dli-e13a151b35e9f436)
+
+running 2 tests
+test lx_js_engine::tests::answers_are_read_one_line_at_a_time ... ok
+test lx_js_engine::tests::an_answer_past_the_limit_is_not_buffered ... FAILED
+
+failures:
+
+---- lx_js_engine::tests::an_answer_past_the_limit_is_not_buffered stdout ----
+
+thread 'lx_js_engine::tests::an_answer_past_the_limit_is_not_buffered' (2928426) panicked at src/lx_js_engine.rs:684:9:
+assertion failed: matches!(read_answer(&mut reader), Some(Answer::TooLong))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    lx_js_engine::tests::an_answer_past_the_limit_is_not_buffered
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 859 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `--lib`

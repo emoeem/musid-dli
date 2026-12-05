@@ -197,6 +197,16 @@ A review by a model from another vendor (100x-judge, round 1) found 16 defects i
 | tests | clock margins of 2 to 150 ms (F13) | margins of a second or more on both sides | 6a6388c |
 | README | the quick start did not compile on default features (F8) | feature line and a doctest | 4b2359a |
 
+Writing the property ledger (`verify/ledger.tsv`) found two more defects and one gap in the fixes above, on the same branch:
+
+| Area | What | Fix | Commit |
+|---|---|---|---|
+| migu | `substitute_index` compared the raw `StreamQuality` with the tier table, and `Unknown` sorts above every real tier: a direct call with it stood in with the highest tier on the resource. The resolve was safe only because it mapped the request through `requested_tier` first | the mapping lives inside the function; the rule is checked over every subset of the four tiers, in either order, against every `StreamQuality` | 1517852 |
+| download | the candidate log line printed the userinfo of a stream URL (`user:password@host`) | `url_host` keeps only what follows the last `@` | f34ac05 |
+| tests | the status faces agreed on 100..=599 only, and the typed bridge was not in the comparison; no test refused an over-limit payload at the four decompression sites | every `u16` value, `TransportError::into_error` included; one refusal test per site (kugou KRC, kuwo lyrics, migu containers, qianqian gzip) | 46f3a3e, 46d55b6 |
+
+The property ledger (`verify/ledger.tsv`) holds 19 rows and 4 waivers. Two rows are exhaustive over a finite model: the three status faces for every `u16` value, and the migu stand-in rule for every subset of the four tiers, in either order, against every `StreamQuality` (192 cases). The other 17 are sampled. `100x verify mutate` planted 55 single-edit defects across the rows with `--edits`: 52 were caught on the first pass; the 3 that survived were gaps in the checks, closed in fd97bee, and all 55 are caught now, none by a timeout. `100x verify run` reruns every row and `100x verify status` exits 0 when they hold.
+
 Still open from the same review (not defects, each a design choice): the `lyrics` feature pulls `lyrics-helper` (101 crates) for one call site (O1); the download MD5 gate re-reads the whole file after a single-connection download (O3); `search.rs` builds every provider future up front (O6). O2 and O4 closed with F11 and F4, O5 with the shared `lrc::format_timestamp`.
 
 Human-required, unchanged: this round made no live provider call. The kuwo web tier, the migu stand-in path and the QQ login walk are pinned by offline fixtures and mocks only.

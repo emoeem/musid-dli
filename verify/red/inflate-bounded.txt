@@ -1,0 +1,38 @@
+# made by 100x verify mutate
+# command: cargo test --locked --all-features --lib -- inflate::tests:: source_kugou::tests::a_krc_payload_past_the_decompression_limit_is_refused source_kugou::tests::decrypts_krc_payload source_kuwo::tests::a_lyric_body_past_the_decompression_limit_is_refused source_kuwo::tests::decodes_lyric_body_with_header_and_gzip_like_shapes source_migu::tests::a_container_past_the_decompression_limit_decodes_to_nothing source_migu::tests::decrypts_mrc_containers source_qianqian::tests::a_gzip_body_past_the_decompression_limit_is_refused source_qianqian::tests::decodes_gzip_and_plain_bodies
+# defect: src/inflate.rs:39 edit: the decompressed stream is read without a limit
+# exit: 101
+# digest: 3c9816044fe77dcc
+FAIL  inflate-bounded. a planted defect made the check fail at src/inflate.rs:39: edit: the decompressed stream is read without a limit (exit 101)
+Compiling musid-dli v0.2.1 (<project>)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.38s
+     Running unittests src/lib.rs (<project>/target/debug/deps/musid_dli-e13a151b35e9f436)
+
+running 11 tests
+test inflate::tests::a_broken_stream_reports_the_decoder_error ... ok
+test source_kuwo::tests::decodes_lyric_body_with_header_and_gzip_like_shapes ... ok
+test source_kugou::tests::decrypts_krc_payload ... ok
+test source_qianqian::tests::decodes_gzip_and_plain_bodies ... ok
+test source_migu::tests::decrypts_mrc_containers ... ok
+test inflate::tests::a_stream_at_or_under_the_limit_decodes_whole ... ok
+test source_qianqian::tests::a_gzip_body_past_the_decompression_limit_is_refused ... ok
+test source_kugou::tests::a_krc_payload_past_the_decompression_limit_is_refused ... ok
+test source_kuwo::tests::a_lyric_body_past_the_decompression_limit_is_refused ... ok
+test source_migu::tests::a_container_past_the_decompression_limit_decodes_to_nothing ... ok
+test inflate::tests::a_stream_past_the_limit_is_refused_where_the_limit_is_reached ... FAILED
+
+failures:
+
+---- inflate::tests::a_stream_past_the_limit_is_refused_where_the_limit_is_reached stdout ----
+
+thread 'inflate::tests::a_stream_past_the_limit_is_refused_where_the_limit_is_reached' (2923410) panicked at src/inflate.rs:125:9:
+read 305518 of 305518 compressed bytes: the stream was expanded first
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    inflate::tests::a_stream_past_the_limit_is_refused_where_the_limit_is_reached
+
+test result: FAILED. 10 passed; 1 failed; 0 ignored; 0 measured; 850 filtered out; finished in 1.13s
+
+error: test failed, to rerun pass `--lib`

@@ -1,0 +1,32 @@
+# made by 100x verify mutate
+# command: cargo test --locked --all-features --lib -- source_bilibili::tests::qr_poll_request_failure_and_parse_failure_keep_their_labels source_bilibili::tests::short_link_expansion_is_a_send_once_face source_kugou::tests::v3_post_is_single_shot_and_non_idempotent
+# defect: src/source_bilibili.rs:1177 edit: the QR poll failure is the catch-all again
+# exit: 101
+# digest: ee922c105f582601
+FAIL  provider-failure-keeps-class. a planted defect made the check fail at src/source_bilibili.rs:1177: edit: the QR poll failure is the catch-all again (exit 101)
+Compiling musid-dli v0.2.1 (<project>)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.47s
+     Running unittests src/lib.rs (<project>/target/debug/deps/musid_dli-e13a151b35e9f436)
+
+running 3 tests
+test source_bilibili::tests::short_link_expansion_is_a_send_once_face ... ok
+test source_bilibili::tests::qr_poll_request_failure_and_parse_failure_keep_their_labels ... FAILED
+test source_kugou::tests::v3_post_is_single_shot_and_non_idempotent ... ok
+
+failures:
+
+---- source_bilibili::tests::qr_poll_request_failure_and_parse_failure_keep_their_labels stdout ----
+
+thread 'source_bilibili::tests::qr_poll_request_failure_and_parse_failure_keep_their_labels' (2932859) panicked at src/source_bilibili.rs:2720:9:
+assertion `left == right` failed
+  left: "provider bilibili failed: QR poll request failed: connection reset"
+ right: "network error: QR poll request failed: connection reset"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    source_bilibili::tests::qr_poll_request_failure_and_parse_failure_keep_their_labels
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 858 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`

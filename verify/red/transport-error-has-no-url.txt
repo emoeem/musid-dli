@@ -1,0 +1,28 @@
+# made by 100x verify mutate
+# command: cargo test --locked --all-features --lib -- transport::tests::reqwest_error_text_carries_no_request_url
+# defect: src/transport.rs:492 edit: the request URL stays in the failure text
+# exit: 101
+# digest: 4ff439673d65e357
+FAIL  transport-error-has-no-url. a planted defect made the check fail at src/transport.rs:492: edit: the request URL stays in the failure text (exit 101)
+Compiling musid-dli v0.2.1 (<project>)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.85s
+     Running unittests src/lib.rs (<project>/target/debug/deps/musid_dli-e13a151b35e9f436)
+
+running 1 test
+test transport::tests::reqwest_error_text_carries_no_request_url ... FAILED
+
+failures:
+
+---- transport::tests::reqwest_error_text_carries_no_request_url stdout ----
+
+thread 'transport::tests::reqwest_error_text_carries_no_request_url' (2940653) panicked at src/transport.rs:1665:13:
+error sending request for url (http://127.0.0.1:38691/search?w_rid=SIGNATURE_VALUE&token=SECRET_TOKEN&vkey=VKEY_VALUE)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    transport::tests::reqwest_error_text_carries_no_request_url
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 860 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`

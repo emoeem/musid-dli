@@ -1,0 +1,18 @@
+$ cargo test --locked --all-features --lib -- source_qqmusic::tests::only_http_addresses_on_qq_com_count_as_qq_urls source_qqmusic::tests::the_login_walk_never_leaves_the_qq_com_domain source_qqmusic::tests::a_login_walk_that_starts_off_domain_makes_no_request source_qqmusic::tests::resolves_relative_redirects_against_the_current_host source_qqmusic::tests::qq_qr_login_walks_redirect_hops_and_harvests_cookies
+mutate qq-login-stays-on-qq-com
+files src/source_qqmusic.rs
+planted 3 edits from the list you wrote.
+killed    3. The check failed on a planted defect.
+survived  0. The check passed with the defect in place.
+invalid   0. The edit left code that does not parse, so it was not run.
+score     3 of 3 caught of the defects that ran, 100%.
+
+What this cannot show. A survivor is a defect the check did not notice, or an edit that changes nothing a person could see (an equivalent defect). Only a reader can tell which.
+A count is about the defects planted and says nothing about the ones that were not.
+Edits are single and come from a fixed list, so a defect that needs two is not measured.
+The automatic edits read JavaScript and TypeScript. --edits takes a list of edits for any other language.
+
+every defect
+  killed    src/source_qqmusic.rs:2012  edit: the walk follows a Location off qq.com. exit 101
+  killed    src/source_qqmusic.rs:1799  edit: a look-alike domain counts as qq.com. exit 101
+  killed    src/source_qqmusic.rs:1784  edit: any scheme counts as a QQ address. exit 101

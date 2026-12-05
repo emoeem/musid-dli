@@ -1,0 +1,18 @@
+$ cargo test --locked --all-features --lib -- resolve::tests::an_answer_is_usable_only_with_an_http_address_that_has_not_expired resolve::tests::an_expired_answer_fails_its_candidate_and_the_next_one_is_tried resolve::tests::an_expired_answer_is_never_returned resolve::tests::an_expired_answer_is_negatively_cached_and_not_stored resolve::tests::an_expired_answer_counts_as_a_failure_in_the_health_monitor
+mutate resolve-answer-usable
+files src/resolve.rs
+planted 3 edits from the list you wrote.
+killed    3. The check failed on a planted defect.
+survived  0. The check passed with the defect in place.
+invalid   0. The edit left code that does not parse, so it was not run.
+score     3 of 3 caught of the defects that ran, 100%.
+
+What this cannot show. A survivor is a defect the check did not notice, or an edit that changes nothing a person could see (an equivalent defect). Only a reader can tell which.
+A count is about the defects planted and says nothing about the ones that were not.
+Edits are single and come from a fixed list, so a defect that needs two is not measured.
+The automatic edits read JavaScript and TypeScript. --edits takes a list of edits for any other language.
+
+every defect
+  killed    src/resolve.rs:222  edit: an expired answer is never refused. exit 101
+  killed    src/resolve.rs:218  edit: an answer without an http address is never refused. exit 101
+  killed    src/resolve.rs:288  edit: an unusable answer is recorded as a network failure. exit 101

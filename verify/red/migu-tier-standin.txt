@@ -1,0 +1,40 @@
+# made by 100x verify mutate
+# command: cargo test --locked --all-features --lib -- source_migu::tests::every_tier_subset_stands_in_by_the_one_rule source_migu::tests::every_reader_agrees_on_the_zq_family_and_the_other_formats source_migu::tests::a_missing_tier_takes_the_closest_lower_tier_then_the_lowest_above
+# defect: src/source_migu.rs:498 edit: the request is compared raw, so Unknown takes the highest tier
+# exit: 101
+# digest: d4cedfc664e19283
+FAIL  migu-tier-standin. a planted defect made the check fail at src/source_migu.rs:498: edit: the request is compared raw, so Unknown takes the highest tier (exit 101)
+Compiling musid-dli v0.2.1 (<project>)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.02s
+     Running unittests src/lib.rs (<project>/target/debug/deps/musid_dli-e13a151b35e9f436)
+
+running 3 tests
+test source_migu::tests::a_missing_tier_takes_the_closest_lower_tier_then_the_lowest_above ... FAILED
+test source_migu::tests::every_tier_subset_stands_in_by_the_one_rule ... FAILED
+test source_migu::tests::every_reader_agrees_on_the_zq_family_and_the_other_formats ... ok
+
+failures:
+
+---- source_migu::tests::a_missing_tier_takes_the_closest_lower_tier_then_the_lowest_above stdout ----
+
+thread 'source_migu::tests::a_missing_tier_takes_the_closest_lower_tier_then_the_lowest_above' (2931208) panicked at src/source_migu.rs:2350:9:
+assertion `left == right` failed
+  left: Some(0)
+ right: Some(1)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- source_migu::tests::every_tier_subset_stands_in_by_the_one_rule stdout ----
+
+thread 'source_migu::tests::every_tier_subset_stands_in_by_the_one_rule' (2931210) panicked at src/source_migu.rs:2412:21:
+assertion `left == right` failed: mask 0011, request Unknown
+  left: Some(High)
+ right: Some(Low)
+
+
+failures:
+    source_migu::tests::a_missing_tier_takes_the_closest_lower_tier_then_the_lowest_above
+    source_migu::tests::every_tier_subset_stands_in_by_the_one_rule
+
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 858 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`

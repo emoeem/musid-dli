@@ -1,0 +1,73 @@
+# made by 100x verify mutate
+# command: cargo test --locked --all-features --lib -- cache::tests::
+# defect: src/cache.rs:247 edit: an expired entry is served
+# exit: 101
+# digest: e5a5c7337485c2a6
+FAIL  cache-entry-expiry. a planted defect made the check fail at src/cache.rs:247: edit: an expired entry is served (exit 101)
+Compiling musid-dli v0.2.1 (<project>)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.24s
+     Running unittests src/lib.rs (<project>/target/debug/deps/musid_dli-e13a151b35e9f436)
+
+running 28 tests
+test cache::tests::negative_cache_clear_provider_drops_only_that_provider ... ok
+test cache::tests::clear_removes_all_entries ... ok
+test cache::tests::capacity_evicts_the_earliest_expiring_entry ... ok
+test cache::tests::reinserting_the_same_id_does_not_evict_itself ... ok
+test cache::tests::negative_keys_are_stable_id_shaped ... ok
+test cache::tests::standard_policy_ttls_are_asymmetric_per_principle ... ok
+test cache::tests::expired_stream_urls_are_not_cached ... ok
+test cache::tests::negative_cache_skips_non_cacheable_categories ... ok
+test cache::tests::namespaced_entries_are_invisible_across_namespaces ... ok
+test cache::tests::different_qualities_do_not_share_entries ... ok
+test lyrics_cache::tests::cached_errors_rebuild_their_m2_variant ... ok
+test lyrics_cache::tests::document_domain_caches_documents_and_absence ... ok
+test lyrics_cache::tests::document_negatives_classify_and_expire ... ok
+test lyrics_cache::tests::each_domain_honors_the_configured_capacity ... ok
+test lyrics_cache::tests::search_domain_keys_by_track_id_and_mode ... ok
+test lyrics_cache::tests::search_negative_remaining_passthrough_tracks_the_window ... ok
+test lyrics_cache::tests::orchestration::cancelled_run_is_never_cached_as_absence ... ok
+test lyrics_cache::tests::orchestration::empty_success_is_cached_as_absence ... ok
+test lyrics_cache::tests::orchestration::positive_hit_surfaces_blocked_sources ... ok
+test cache::tests::negative_cache_evicts_earliest_at_capacity ... ok
+test cache::tests::ttl_cache_expires_and_evicts_earliest ... FAILED
+test cache::tests::entries_without_url_expiry_live_for_the_full_ttl ... ok
+test cache::tests::url_expiry_far_in_the_future_is_capped_by_ttl ... ok
+test cache::tests::negative_cache_records_and_expires_per_category ... ok
+test lyrics_cache::tests::orchestration::narrowed_success_with_blocked_sources_is_provisional ... FAILED
+test lyrics_cache::tests::orchestration::partial_success_is_provisional_and_reports_its_failures ... FAILED
+test cache::tests::provider_ttl_overrides_default_and_caps_by_url_expiry ... ok
+test cache::tests::remaining_ttl_reports_live_windows_and_leaves_purging_to_check ... ok
+
+failures:
+
+---- cache::tests::ttl_cache_expires_and_evicts_earliest stdout ----
+
+thread 'cache::tests::ttl_cache_expires_and_evicts_earliest' (2915744) panicked at src/cache.rs:741:9:
+assertion `left == right` failed
+  left: Some(1)
+ right: None
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- lyrics_cache::tests::orchestration::narrowed_success_with_blocked_sources_is_provisional stdout ----
+
+thread 'lyrics_cache::tests::orchestration::narrowed_success_with_blocked_sources_is_provisional' (2915752) panicked at src/lyrics_cache.rs:977:13:
+assertion `left == right` failed: the narrowed set must not outlive the blocked window
+  left: Some([LyricSearchResult { provider: "netease", id: "1", title: "irrelevant", artists: [], album: None, duration_ms: None, match_score: Some(80) }])
+ right: None
+
+---- lyrics_cache::tests::orchestration::partial_success_is_provisional_and_reports_its_failures stdout ----
+
+thread 'lyrics_cache::tests::orchestration::partial_success_is_provisional_and_reports_its_failures' (2915753) panicked at src/lyrics_cache.rs:818:13:
+assertion `left == right` failed
+  left: Some([LyricSearchResult { provider: "netease", id: "1", title: "irrelevant", artists: [], album: None, duration_ms: None, match_score: Some(80) }])
+ right: None
+
+
+failures:
+    cache::tests::ttl_cache_expires_and_evicts_earliest
+    lyrics_cache::tests::orchestration::narrowed_success_with_blocked_sources_is_provisional
+    lyrics_cache::tests::orchestration::partial_success_is_provisional_and_reports_its_failures
+
+test result: FAILED. 25 passed; 3 failed; 0 ignored; 0 measured; 833 filtered out; finished in 2.50s
+
+error: test failed, to rerun pass `--lib`

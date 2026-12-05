@@ -1,0 +1,41 @@
+# made by 100x verify mutate
+# command: cargo test --locked --all-features --lib -- lx_js_engine::
+# defect: src/lx_js_engine.rs:313 edit: a request waits an hour instead of the timeout
+# exit: 101
+# digest: eddfb0524352d5a9
+FAIL  lx-request-settles. a planted defect made the check fail at src/lx_js_engine.rs:313: edit: a request waits an hour instead of the timeout (exit 101)
+Compiling musid-dli v0.2.1 (<project>)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.55s
+     Running unittests src/lib.rs (<project>/target/debug/deps/musid_dli-e13a151b35e9f436)
+
+running 14 tests
+test lx_js_engine::tests::a_dead_child_is_reported_with_its_exit_status_and_stderr_tail ... ok
+test lx_js_engine::tests::a_dead_child_is_reported_with_its_exit_status ... ok
+test lx_js_engine::tests::protocol_version_is_bumped_on_breaking_changes ... ok
+test lx_js_engine::tests::bridge_errors_classify_per_the_host_contract ... ok
+test lx_js_engine::tests::answers_are_read_one_line_at_a_time ... ok
+test lx_js_engine::tests::envelope_violations_classify_as_invalid_response ... ok
+test lx_js_engine::tests::wrapper_script_handles_all_commands ... ok
+test lx_js_engine::tests::the_engine_stays_send_and_sync ... ok
+test lx_js_engine::tests::an_answer_past_the_limit_is_not_buffered ... ok
+test lx_js_engine::node_tests::the_shipped_wrapper_without_a_user_source_says_why_it_exits ... ok
+test lx_js_engine::node_tests::an_engine_that_exits_between_requests_is_reported_with_its_exit_status ... ok
+test lx_js_engine::node_tests::the_shipped_wrapper_runs_one_user_source_inside_the_sandbox ... ok
+test lx_js_engine::node_tests::the_child_exits_when_the_host_closes_its_end_of_the_pipe ... ok
+test lx_js_engine::node_tests::a_handler_that_never_answers_times_out_and_stops_the_engine ... FAILED
+
+failures:
+
+---- lx_js_engine::node_tests::a_handler_that_never_answers_times_out_and_stops_the_engine stdout ----
+
+thread 'lx_js_engine::node_tests::a_handler_that_never_answers_times_out_and_stops_the_engine' (2952285) panicked at src/lx_js_engine.rs:860:14:
+the call did not settle within 8 s: Timeout
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    lx_js_engine::node_tests::a_handler_that_never_answers_times_out_and_stops_the_engine
+
+test result: FAILED. 13 passed; 1 failed; 0 ignored; 0 measured; 848 filtered out; finished in 8.00s
+
+error: test failed, to rerun pass `--lib`

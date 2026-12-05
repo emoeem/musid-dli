@@ -1,0 +1,75 @@
+# made by 100x verify mutate
+# command: cargo test --locked --all-features --lib -- resolve::tests::an_answer_is_usable_only_with_an_http_address_that_has_not_expired resolve::tests::an_expired_answer_fails_its_candidate_and_the_next_one_is_tried resolve::tests::an_expired_answer_is_never_returned resolve::tests::an_expired_answer_is_negatively_cached_and_not_stored resolve::tests::an_expired_answer_counts_as_a_failure_in_the_health_monitor
+# defect: src/resolve.rs:222 edit: an expired answer is never refused
+# exit: 101
+# digest: d72f443520e75729
+FAIL  resolve-answer-usable. a planted defect made the check fail at src/resolve.rs:222: edit: an expired answer is never refused (exit 101)
+Compiling musid-dli v0.2.1 (<project>)
+warning: unused variable: `expires`
+   --> src/resolve.rs:222:23
+    |
+222 |         .is_some_and(|expires| false)
+    |                       ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_expires`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `now_unix`
+   --> src/resolve.rs:217:41
+    |
+217 | fn unusable_reason(stream: &StreamInfo, now_unix: u64) -> Option<&'static str> {
+    |                                         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_now_unix`
+
+warning: `musid-dli` (lib test) generated 2 warnings (run `cargo fix --lib -p musid-dli --tests` to apply 2 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.61s
+     Running unittests src/lib.rs (<project>/target/debug/deps/musid_dli-e13a151b35e9f436)
+
+running 5 tests
+test resolve::tests::an_answer_is_usable_only_with_an_http_address_that_has_not_expired ... FAILED
+test resolve::tests::an_expired_answer_is_never_returned ... FAILED
+test resolve::tests::an_expired_answer_fails_its_candidate_and_the_next_one_is_tried ... FAILED
+test resolve::tests::an_expired_answer_is_negatively_cached_and_not_stored ... FAILED
+test resolve::tests::an_expired_answer_counts_as_a_failure_in_the_health_monitor ... FAILED
+
+failures:
+
+---- resolve::tests::an_answer_is_usable_only_with_an_http_address_that_has_not_expired stdout ----
+
+thread 'resolve::tests::an_answer_is_usable_only_with_an_http_address_that_has_not_expired' (2936942) panicked at src/resolve.rs:732:9:
+assertion `left == right` failed
+  left: None
+ right: Some("provider returned a stream URL that has already expired")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- resolve::tests::an_expired_answer_is_never_returned stdout ----
+
+thread 'resolve::tests::an_expired_answer_is_never_returned' (2936946) panicked at src/resolve.rs:805:10:
+called `Result::unwrap_err()` on an `Ok` value: StreamInfo { url: "https://cdn.test/stale.mp3", quality: High, format: Mp3, duration: None, expires_at_unix: Some(10), content_length: None, checksum: None, checksum_algorithm: None, headers: [], fallback_urls: [], fallback_endpoints: [], index_range: None, init_range: None, max_chunk_size: None, size_is_advisory: false }
+
+---- resolve::tests::an_expired_answer_fails_its_candidate_and_the_next_one_is_tried stdout ----
+
+thread 'resolve::tests::an_expired_answer_fails_its_candidate_and_the_next_one_is_tried' (2936944) panicked at src/resolve.rs:784:9:
+assertion `left == right` failed
+  left: "https://cdn.test/stale.mp3"
+ right: "https://cdn.test/fresh.mp3"
+
+---- resolve::tests::an_expired_answer_is_negatively_cached_and_not_stored stdout ----
+
+thread 'resolve::tests::an_expired_answer_is_negatively_cached_and_not_stored' (2936945) panicked at src/resolve.rs:839:10:
+called `Result::unwrap_err()` on an `Ok` value: StreamInfo { url: "https://cdn.test/stale.mp3", quality: High, format: Mp3, duration: None, expires_at_unix: Some(10), content_length: None, checksum: None, checksum_algorithm: None, headers: [], fallback_urls: [], fallback_endpoints: [], index_range: None, init_range: None, max_chunk_size: None, size_is_advisory: false }
+
+---- resolve::tests::an_expired_answer_counts_as_a_failure_in_the_health_monitor stdout ----
+
+thread 'resolve::tests::an_expired_answer_counts_as_a_failure_in_the_health_monitor' (2936943) panicked at src/resolve.rs:890:9:
+an expired address is not a usable stream
+
+
+failures:
+    resolve::tests::an_answer_is_usable_only_with_an_http_address_that_has_not_expired
+    resolve::tests::an_expired_answer_counts_as_a_failure_in_the_health_monitor
+    resolve::tests::an_expired_answer_fails_its_candidate_and_the_next_one_is_tried
+    resolve::tests::an_expired_answer_is_negatively_cached_and_not_stored
+    resolve::tests::an_expired_answer_is_never_returned
+
+test result: FAILED. 0 passed; 5 failed; 0 ignored; 0 measured; 856 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`
