@@ -591,6 +591,17 @@ mod tests {
         // without one says so instead of failing inside `require`.
         assert!(WRAPPER_SCRIPT.contains("process.argv[2]"));
         assert!(WRAPPER_SCRIPT.contains("no user source"));
+        // stdout is the protocol. The wrapper sends a user script's console
+        // output to stderr by name, so that does not rest on how the global
+        // console happens to write, and it sends writes to `process.stdout`
+        // the same way while it keeps the original write for its answers.
+        // The behaviour is pinned against a real node in `node_tests`; these
+        // lines pin that both redirects are the wrapper's own.
+        assert!(WRAPPER_SCRIPT.contains("console[level] = console.error;"));
+        assert!(WRAPPER_SCRIPT.contains(
+            "process.stdout.write = (chunk, ...rest) => process.stderr.write(chunk, ...rest);"
+        ));
+        assert!(WRAPPER_SCRIPT.contains("protocolWrite(JSON.stringify(response)"));
     }
     /// Hosts share one engine across threads and move it between them: the
     /// reader thread and the channel must not cost `NodeJsEngine` either.
@@ -766,22 +777,26 @@ mod tests {
         assert!(!is_envelope(""));
     }
 
-    /// The queue between the reader thread and the engine holds at most
-    /// `ANSWER_QUEUE` answers: the next send waits until one is taken.
+    /// The queue between the reader thread and the engine holds at most 8
+    /// answers, written out here rather than read from the constant, so a
+    /// queue that grew would fail this: the ninth send waits until one is
+    /// taken.
     #[test]
     fn the_answer_queue_holds_a_bounded_number_of_answers() {
         let (sender, answers) = answer_channel();
         let line = |id: u64| Answer::Line(format!(r#"{{"id":{id},"ok":true}}"#) + "\n");
-        for id in 0..ANSWER_QUEUE as u64 {
-            sender.try_send(line(id)).expect("a slot is free");
+        for id in 0..8u64 {
+            sender
+                .try_send(line(id))
+                .expect("one of the eight slots is free");
         }
-        assert!(matches!(
-            sender.try_send(line(99)),
-            Err(mpsc::TrySendError::Full(_))
-        ));
+        assert!(
+            matches!(sender.try_send(line(8)), Err(mpsc::TrySendError::Full(_))),
+            "the ninth answer must wait"
+        );
         assert_eq!(answers.try_recv(), Ok(line(0)));
         sender
-            .try_send(line(99))
+            .try_send(line(8))
             .expect("a taken answer frees a slot");
     }
 
