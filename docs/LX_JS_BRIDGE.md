@@ -14,7 +14,7 @@ LX Music custom sources are user-supplied JavaScript files implementing a well-k
 
 ## Protocol (JSON-lines over stdio)
 
-Each request is one JSON object per line; each response is one JSON object per line, in order.
+Each request is one JSON object per line; each response is one JSON object per line, in order. The child's stdout carries these lines and nothing else (see "stdout" under Security boundary).
 
 ```text
 → {"id": 1, "cmd": "init", "params": {"sourceId": "my-source", "version": "1.0"}}
@@ -36,9 +36,10 @@ Each request is one JSON object per line; each response is one JSON object per l
 | Timeout | `NodeJsEngine` waits at most `timeout` for one answer (`DEFAULT_TIMEOUT`, 15 s; `set_timeout` changes it). A child that does not answer in time is killed and the call fails with `Error::Timeout`; every later call on that engine fails with `ProviderInternal`, so the host starts a new engine. |
 | Orphans | The child is killed when the engine is dropped, stopped or times out. The shipped wrapper also exits when the host closes its end of the pipe, so a script that keeps a timer running does not outlive the host. |
 | Answer size | One answer line is read up to 16 MiB. A longer line is not buffered: the child is killed and the call fails with `InvalidResponse`. |
-| Filesystem | The child runs under `node --permission`. The wrapper is the entry point and the only other allowed read is the user source (`--allow-fs-read=<user source>`), passed as the wrapper's one argument by `NodeJsEngine::spawn_with_source`. Under `--permission` a bare `require` of any other file is denied, the user source included. |
+| stdout | The protocol and nothing else. The shipped wrapper sends a user script's own output (`console` calls, writes to `process.stdout`) to stderr, where it lands in the engine's log. The engine queues only lines that parse as a response envelope and drops every other one (a script can still reach stdout with `fs.writeSync(1, ...)`, which the sandbox allows), so a script that logs while it works cannot stand between a request and its answer. At most 8 answers wait in the engine's queue: a wrapper that answers requests nobody made waits on a full pipe instead of growing the host's memory. |
+| Filesystem | The child runs under `node --permission`. The wrapper is the entry point and the only other allowed read is the user source (`--allow-fs-read=<user source>`), passed as the wrapper's one argument by `NodeJsEngine::spawn_with_source`. Under `--permission` a bare `require` of any other file is denied. |
 | Secrets | Session cookies never enter the engine; JS sources are anonymous by contract |
-| Results | A bridge response is wrapped as a classified provider error, never a panic: sandbox/bridge-infrastructure failures → `ProviderInternal`, response-envelope violations (unparseable line, out-of-order id) → `InvalidResponse`, a missing contract result (`url`/`lyric`) → `UnsupportedOperation`; the message text is preserved in the `detail` slot (AUTH_REGISTRY_DESIGN.md §9.8). The `JsBridgeEngine` seam (`lx_js::response_value`) keeps the legacy `Error::Provider` for engine-reported failures |
+| Results | A bridge response is wrapped as a classified provider error, never a panic: sandbox/bridge-infrastructure failures → `ProviderInternal`, response-envelope violations (an answer whose id is not the request's) → `InvalidResponse`, a missing contract result (`url`/`lyric`) → `UnsupportedOperation`; the message text is preserved in the `detail` slot (AUTH_REGISTRY_DESIGN.md §9.8). After an answer to another request the engine is stopped, because the next answer could not be told from a late one, and every later call says so. The `JsBridgeEngine` seam (`lx_js::response_value`) keeps the legacy `Error::Provider` for engine-reported failures |
 | Auth | The bridge never registers an `AuthenticationProvider`: LX custom sources have no login flow |
 
 ## Trait mapping

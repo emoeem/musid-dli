@@ -13,6 +13,12 @@
 //! killed and the failure is reported; every later call on that engine fails
 //! at once, so the host starts a new one.
 //!
+//! stdout carries the protocol and nothing else. The shipped wrapper sends a
+//! user script's own output (`console` calls, writes to `process.stdout`)
+//! to stderr, where it lands in the engine's log, and the engine drops every
+//! other line: a script that logs while it works cannot put its output
+//! between a request and its answer.
+//!
 //! Errors are classified per the host contract (slice `lx-js-error-mapping`,
 //! AUTH_REGISTRY_DESIGN.md §8 item 9 / §9.8): sandbox / bridge-infrastructure
 //! failures → `ProviderInternal`, response-envelope violations →
@@ -104,6 +110,12 @@ const MAX_ANSWER_BYTES: u64 = 16 * 1024 * 1024;
 /// How much of the child's stderr an infrastructure failure reports.
 const STDERR_TAIL_BYTES: u64 = 512;
 
+/// How many answers may wait for the engine before the reader thread stops
+/// reading the child's output. One request has one answer, so a full queue
+/// is a wrapper answering requests nobody made: the child then waits on a
+/// full pipe instead of growing the host's memory.
+const ANSWER_QUEUE: usize = 8;
+
 /// How long a child that closed its output is given to exit before it is
 /// reported without an exit status.
 const EXIT_GRACE: Duration = Duration::from_secs(1);
@@ -150,6 +162,43 @@ fn closed_message(status: Option<ExitStatus>, stderr_tail: &str) -> String {
         format!(": {stderr_tail}")
     };
     format!("engine closed the stream{status}{stderr}")
+}
+
+/// Whether a line of the child's output is a response envelope. Everything
+/// else on stdout is the user script's own output.
+fn is_envelope(line: &str) -> bool {
+    serde_json::from_str::<JsResponse>(line.trim()).is_ok()
+}
+
+/// The queue between the reader thread and the engine, bounded to
+/// [`ANSWER_QUEUE`] answers.
+fn answer_channel() -> (mpsc::SyncSender<Answer>, mpsc::Receiver<Answer>) {
+    mpsc::sync_channel(ANSWER_QUEUE)
+}
+
+/// Read the child's output to its end and queue every response envelope.
+/// A line that is not one is dropped: it reached stdout past the wrapper
+/// (`fs.writeSync(1, ...)` is allowed in the sandbox), and it is neither an
+/// answer nor anything the host needs to hold. Returns whether the output
+/// ended on a line past [`MAX_ANSWER_BYTES`], which is queued before that.
+fn forward_answers(reader: &mut impl BufRead, sender: &mpsc::SyncSender<Answer>) -> bool {
+    while let Some(answer) = read_answer(reader) {
+        match &answer {
+            Answer::TooLong => {
+                let _ = sender.send(answer);
+                return true;
+            }
+            Answer::Line(line) if is_envelope(line) => {}
+            // Not an envelope: the user script's own output.
+            Answer::Line(_) => continue,
+        }
+        // A receiver that is gone means the engine was dropped. A full queue
+        // waits here.
+        if sender.send(answer).is_err() {
+            break;
+        }
+    }
+    false
 }
 
 pub struct NodeJsEngine {
@@ -264,18 +313,12 @@ impl NodeJsEngine {
             .ok_or_else(|| sandbox_error("engine stdout unavailable"))?;
         // The reader thread owns stdout: a blocking `read_line` on the engine
         // thread could not be given a deadline.
-        let (sender, answers) = mpsc::channel();
+        let (sender, answers) = answer_channel();
         let reader = std::thread::Builder::new()
             .name("lx-js-engine-reader".into())
             .spawn(move || {
                 let mut stdout = BufReader::new(stdout);
-                while let Some(answer) = read_answer(&mut stdout) {
-                    let last = matches!(answer, Answer::TooLong);
-                    // A receiver that is gone means the engine was dropped.
-                    if sender.send(answer).is_err() || last {
-                        break;
-                    }
-                }
+                forward_answers(&mut stdout, &sender);
             });
         if let Err(e) = reader {
             let _ = child.kill();
@@ -323,7 +366,16 @@ impl NodeJsEngine {
             Err(RecvTimeoutError::Disconnected) => return Err(self.closed()),
         };
         match answer {
-            Answer::Line(line) => parse_response_line(&line, expected_id),
+            // The reader queues envelopes only, so a line that fails here
+            // answers another request. After one, the next answer cannot be
+            // told from a late one, so the engine cannot serve on.
+            Answer::Line(line) => match parse_response_line(&line, expected_id) {
+                Ok(response) => Ok(response),
+                Err(error) => {
+                    self.stop("an answer arrived for another request");
+                    Err(error)
+                }
+            },
             Answer::TooLong => {
                 self.stop("an answer was longer than the engine reads");
                 Err(response_contract_error(format!(
@@ -423,6 +475,16 @@ if (!userSourcePath) {
   process.stderr.write("lx-bridge wrapper: no user source. Pass its path as the argument after the wrapper (NodeJsEngine::spawn_with_source does).\n");
   process.exit(2);
 }
+// stdout carries the protocol and nothing else. A user script's own output
+// (console calls, writes to process.stdout) goes to stderr, where the host
+// keeps it in the engine's log. A script that reaches stdout another way
+// (fs.writeSync(1, ...)) is answered by the host, which drops every line
+// that is not a response.
+for (const level of ["log", "info", "debug", "trace"]) {
+  console[level] = console.error;
+}
+const protocolWrite = process.stdout.write.bind(process.stdout);
+process.stdout.write = (chunk, ...rest) => process.stderr.write(chunk, ...rest);
 const userSource = require(userSourcePath);
 const rl = readline.createInterface({ input: process.stdin });
 // The host closing its end of the pipe is the host going away: a script
@@ -457,7 +519,7 @@ rl.on("line", async (line) => {
   } catch (error) {
     response = { id: request.id, ok: false, error: String(error && error.message || error) };
   }
-  process.stdout.write(JSON.stringify(response) + "\n");
+  protocolWrite(JSON.stringify(response) + "\n");
 });
 "#;
 
@@ -684,6 +746,84 @@ mod tests {
         assert!(matches!(read_answer(&mut reader), Some(Answer::TooLong)));
     }
 
+    // ---- stdout carries the protocol only, without a child ----
+
+    /// A line is an envelope when it parses as a response. Anything else on
+    /// stdout is the user script's own output, whatever its shape.
+    #[test]
+    fn only_a_response_line_is_an_envelope() {
+        assert!(is_envelope(
+            r#"{"id":1,"ok":true,"result":{"lyric":"hello"}}"#
+        ));
+        assert!(is_envelope(
+            "  {\"id\": 7, \"ok\": false, \"error\": \"vip required\"}  "
+        ));
+        assert!(!is_envelope("resolving song-1 320k"));
+        assert!(!is_envelope(r#"{"id":1}"#), "no ok field is not a response");
+        assert!(!is_envelope(r#"{"ok":true}"#), "no id is not a response");
+        assert!(!is_envelope(r#"["resolving","song-1"]"#));
+        assert!(!is_envelope("42"));
+        assert!(!is_envelope(""));
+    }
+
+    /// The queue between the reader thread and the engine holds at most
+    /// `ANSWER_QUEUE` answers: the next send waits until one is taken.
+    #[test]
+    fn the_answer_queue_holds_a_bounded_number_of_answers() {
+        let (sender, answers) = answer_channel();
+        let line = |id: u64| Answer::Line(format!(r#"{{"id":{id},"ok":true}}"#) + "\n");
+        for id in 0..ANSWER_QUEUE as u64 {
+            sender.try_send(line(id)).expect("a slot is free");
+        }
+        assert!(matches!(
+            sender.try_send(line(99)),
+            Err(mpsc::TrySendError::Full(_))
+        ));
+        assert_eq!(answers.try_recv(), Ok(line(0)));
+        sender
+            .try_send(line(99))
+            .expect("a taken answer frees a slot");
+    }
+
+    /// The reader queues response envelopes and drops every other line, so a
+    /// user script's output never stands between a request and its answer.
+    #[test]
+    fn the_reader_drops_what_is_not_an_envelope() {
+        let (sender, answers) = answer_channel();
+        let mut output = Cursor::new(
+            b"resolving a\n\
+             {\"id\":1,\"ok\":true,\"result\":{\"lyric\":\"x\"}}\n\
+             {\"id\":2}\n\
+             not json\n",
+        );
+        assert!(!forward_answers(&mut output, &sender));
+        assert_eq!(
+            answers.try_recv(),
+            Ok(Answer::Line(
+                "{\"id\":1,\"ok\":true,\"result\":{\"lyric\":\"x\"}}\n".to_owned()
+            ))
+        );
+        assert!(answers.try_recv().is_err(), "no other line was queued");
+    }
+
+    /// A line past the limit is still reported: it is queued and it ends the
+    /// reading.
+    #[test]
+    fn the_reader_reports_a_line_past_the_limit() {
+        let (sender, answers) = answer_channel();
+        let mut bytes = b"{\"id\":1,\"ok\":true}\n".to_vec();
+        bytes.extend(std::iter::repeat_n(b'x', MAX_ANSWER_BYTES as usize + 8));
+        bytes.push(b'\n');
+        bytes.extend_from_slice(b"{\"id\":3,\"ok\":true}\n");
+        assert!(forward_answers(&mut Cursor::new(bytes), &sender));
+        assert_eq!(
+            answers.try_recv(),
+            Ok(Answer::Line("{\"id\":1,\"ok\":true}\n".to_owned()))
+        );
+        assert_eq!(answers.try_recv(), Ok(Answer::TooLong));
+        assert!(answers.try_recv().is_err(), "nothing was read past it");
+    }
+
     #[test]
     fn a_dead_child_is_reported_with_its_exit_status_and_stderr_tail() {
         assert_eq!(closed_message(None, ""), "engine closed the stream");
@@ -758,6 +898,51 @@ process.stdin.on("data", (chunk) => {
   process.stdout.write(JSON.stringify({ id: request.id, ok: true, result: { lyric: "one answer" } }) + "\n");
   process.stderr.write("wrapper: leaving\n");
   process.exit(7);
+});
+"#;
+
+    /// Logs while it works, the way an LX source gets debugged: through
+    /// `console`, and through `process.stdout` itself.
+    const CHATTY_SOURCE: &str = r#"
+exports.musicUrl = async (songId, quality) => {
+  console.log("resolving", songId, quality);
+  console.debug("quality", quality);
+  console.warn("slow source", songId);
+  process.stdout.write("stdout write " + songId + "\n");
+  return "https://cdn.test/" + songId + "-" + quality + ".mp3";
+};
+exports.lyric = async (songId) => {
+  console.info("lyric for", songId);
+  return "[00:00.00]lyric for " + songId;
+};
+exports.search = () => ({});
+"#;
+
+    /// Reaches stdout around the wrapper, with a write to the descriptor
+    /// itself: plain text, then a JSON object that is not a response.
+    const DESCRIPTOR_SOURCE: &str = r#"
+const fs = require("fs");
+exports.musicUrl = async (songId, quality) => {
+  fs.writeSync(1, "descriptor write " + songId + "\n");
+  return "https://cdn.test/" + songId + "-" + quality + ".mp3";
+};
+exports.lyric = async (songId) => {
+  fs.writeSync(1, JSON.stringify({ lyric: "not a response" }) + "\n");
+  return "[00:00.00]lyric for " + songId;
+};
+exports.search = () => ({});
+"#;
+
+    /// Answers every request with an id a hundred ahead of the request.
+    const OFF_BY_HUNDRED_WRAPPER: &str = r#"
+process.stdin.setEncoding("utf8");
+let buffered = "";
+process.stdin.on("data", (chunk) => {
+  buffered += chunk;
+  const end = buffered.indexOf("\n");
+  if (end < 0) return;
+  const request = JSON.parse(buffered.slice(0, end));
+  process.stdout.write(JSON.stringify({ id: request.id + 100, ok: true, result: { lyric: "another request" } }) + "\n");
 });
 "#;
 
@@ -955,6 +1140,103 @@ process.stdin.on("data", (chunk) => {
         assert_eq!(
             later.detail(),
             Some("engine was stopped: the engine process is gone; start a new engine")
+        );
+    }
+
+    /// A user script that logs while it works answers every request in
+    /// order: its output goes to stderr, where the host can read it, and
+    /// never between a request and its answer.
+    #[test]
+    fn a_user_script_may_log_while_it_works() {
+        let Some(node) = node_path() else {
+            eprintln!("skipping: node is not on PATH");
+            return;
+        };
+        let node = node.to_string_lossy().into_owned();
+        let sandbox = Sandbox::new("chatty");
+        let user_source = sandbox.write("user_source.js", CHATTY_SOURCE);
+        let mut engine = engine_on(&node, &sandbox, &user_source);
+
+        assert_eq!(engine.lyric("a").unwrap(), "[00:00.00]lyric for a");
+        assert_eq!(
+            engine.music_url("a", "320k").unwrap(),
+            "https://cdn.test/a-320k.mp3"
+        );
+        assert_eq!(
+            engine.music_url("b", "128k").unwrap(),
+            "https://cdn.test/b-128k.mp3"
+        );
+        assert_eq!(engine.lyric("b").unwrap(), "[00:00.00]lyric for b");
+        let log = std::fs::read_to_string(sandbox.dir.join("lx_engine_stderr.log")).unwrap();
+        for line in [
+            "resolving a 320k",
+            "quality 320k",
+            "slow source a",
+            "stdout write a",
+            "lyric for a",
+            "lyric for b",
+        ] {
+            assert!(
+                log.contains(line),
+                "{line:?} is missing from the engine log:\n{log}"
+            );
+        }
+    }
+
+    /// A script that writes to the stdout descriptor itself gets past the
+    /// wrapper. The engine drops what is not a response, so the answers
+    /// still arrive in order.
+    #[test]
+    fn output_that_reaches_stdout_past_the_wrapper_is_dropped() {
+        let Some(node) = node_path() else {
+            eprintln!("skipping: node is not on PATH");
+            return;
+        };
+        let node = node.to_string_lossy().into_owned();
+        let sandbox = Sandbox::new("descriptor");
+        let user_source = sandbox.write("user_source.js", DESCRIPTOR_SOURCE);
+        let mut engine = engine_on(&node, &sandbox, &user_source);
+
+        assert_eq!(
+            engine.music_url("a", "320k").unwrap(),
+            "https://cdn.test/a-320k.mp3"
+        );
+        assert_eq!(engine.lyric("a").unwrap(), "[00:00.00]lyric for a");
+        assert_eq!(
+            engine.music_url("b", "flac").unwrap(),
+            "https://cdn.test/b-flac.mp3"
+        );
+        assert_eq!(engine.lyric("b").unwrap(), "[00:00.00]lyric for b");
+    }
+
+    /// An answer to another request ends the engine: the call fails with the
+    /// mismatch, and every later call says the engine was stopped, because
+    /// the next answer could not be told from a late one.
+    #[test]
+    fn an_answer_to_another_request_stops_the_engine() {
+        let Some(node) = node_path() else {
+            eprintln!("skipping: node is not on PATH");
+            return;
+        };
+        let node = node.to_string_lossy().into_owned();
+        let sandbox = Sandbox::new("mismatch");
+        let mut engine =
+            NodeJsEngine::spawn(&node, OFF_BY_HUNDRED_WRAPPER, &sandbox.path()).unwrap();
+
+        let error = engine.lyric("song").unwrap_err();
+        assert_eq!(error.category(), ErrorCategory::InvalidResponse);
+        assert_eq!(
+            error.detail(),
+            Some("engine response id mismatch (expected 1, got 101)")
+        );
+        let later = engine.lyric("song").unwrap_err();
+        assert_eq!(
+            later.detail(),
+            Some("engine was stopped: an answer arrived for another request; start a new engine")
+        );
+        assert!(
+            engine.child.lock().unwrap().is_none(),
+            "the child must be gone"
         );
     }
 }
