@@ -1768,6 +1768,38 @@ fn resolve_location(current: &str, next: &str) -> String {
     };
     format!("{scheme}://{host}{path}")
 }
+/// Whether a URL is an http(s) address on `qq.com` or one of its
+/// subdomains.
+///
+/// The login redirect walk sends cookies to, harvests cookies from and
+/// follows redirects to QQ's own domain only. Every hop of the QR login
+/// chain is on it (`ptlogin2.qq.com`, `graph.qq.com`, `y.qq.com`), and a
+/// browser would not hand a `qq.com` cookie to any other host either: a
+/// tampered `Location`, or any third-party hop, ends the walk before a
+/// request is made.
+fn is_qq_url(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
+    // Authority up to the path: no userinfo, no port.
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = match host.rsplit_once(':') {
+        Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => host,
+        _ => host,
+    };
+    let host = host.to_ascii_lowercase();
+    host == "qq.com"
+        || host
+            .strip_suffix(".qq.com")
+            .is_some_and(|prefix| !prefix.is_empty())
+}
+
 /// Harvest `name=value` from every Set-Cookie header of one hop. The values
 /// arrive pre-filtered by `TransportResponse::all("set-cookie")`, which skips
 /// lossy-mangled (non-UTF-8 on the wire) entries — the same drop semantics as
@@ -1959,6 +1991,9 @@ impl QqMusicProvider {
     }
     /// Manual hop-by-hop redirect walk on the redirect-none login profile
     /// (`MAX_REDIRECTS` hops), harvesting each hop's Set-Cookie headers.
+    /// Cookies are sent to and harvested from `qq.com` hosts only
+    /// (`is_qq_url`): the walk ends at the first hop whose address is
+    /// anywhere else, and makes no request for it.
     /// Kept in the provider as host failover (TRANSPORT_DESIGN.md §1). Each
     /// hop is one `send_once` attempt: the walk depends on the login profile
     /// NOT following redirects, so a 302 comes back as a normal Ok response
@@ -1973,7 +2008,8 @@ impl QqMusicProvider {
         let mut collected = cookies;
         let mut location = first.trim().to_owned();
         for _ in 0..MAX_REDIRECTS {
-            if location.is_empty() {
+            // Neither a request nor a cookie ever leaves QQ's own domain.
+            if location.is_empty() || !is_qq_url(&location) {
                 break;
             }
             let mut request = TransportRequest::get(&location)
@@ -2472,6 +2508,112 @@ mod tests {
         assert_eq!(resolve_location("https://a.com/x", "y"), "https://a.com/y");
         assert_eq!(resolve_location("not-a-url", "/y"), "/y");
     }
+    #[test]
+    fn only_http_addresses_on_qq_com_count_as_qq_urls() {
+        for url in [
+            "https://ptlogin2.qq.com/check_sig?aid=x",
+            "https://graph.qq.com/oauth2.0/authorize_jump",
+            "http://y.qq.com/portal/wx_redirect.html",
+            "https://QQ.COM/",
+            "https://U.Y.QQ.COM:443/cgi-bin/musicu.fcg",
+        ] {
+            assert!(is_qq_url(url), "{url}");
+        }
+        for url in [
+            "",
+            "https://evil.example/steal",
+            "https://qq.com.evil.example/",
+            "https://notqq.com/",
+            "https://qq.com@evil.example/",
+            "https://.qq.com/",
+            "ftp://ptlogin2.qq.com/check_sig",
+            "ptlogin2.qq.com/check_sig",
+        ] {
+            assert!(!is_qq_url(url), "{url}");
+        }
+    }
+
+    /// A hop that redirects away from QQ's domain ends the walk: no request
+    /// is made for it and nothing harvested on the way is sent to it.
+    #[tokio::test]
+    async fn the_login_walk_never_leaves_the_qq_com_domain() {
+        let mock = Arc::new(MockTransport::new(|request| {
+            let url = request.url.as_str();
+            if url.starts_with("https://ptlogin2.qq.com/check_sig") {
+                return Ok(mock_response(
+                    302,
+                    &[
+                        ("set-cookie", "p_skey=P_SKEY_VALUE; Path=/; Domain=.qq.com"),
+                        ("location", "https://graph.qq.com/oauth2.0/authorize_jump"),
+                    ],
+                    "",
+                ));
+            }
+            if url == "https://graph.qq.com/oauth2.0/authorize_jump" {
+                // A tampered hop: the address the credentials would go to.
+                return Ok(mock_response(
+                    302,
+                    &[
+                        ("set-cookie", "qqmusic_key=MUSIC_KEY_VALUE; Path=/"),
+                        ("location", "https://evil.example/steal"),
+                    ],
+                    "",
+                ));
+            }
+            panic!("the walk left qq.com: {url}");
+        }));
+        let provider = QqMusicProvider::with_transports(
+            forbidden("business"),
+            Http::from_shared_mock(mock.clone()),
+        );
+        let collected = provider
+            .follow_redirects(
+                "https://ptlogin2.qq.com/check_sig?aid=x",
+                BTreeMap::from([("qrsig".into(), "QRSIG_VALUE".into())]),
+            )
+            .await;
+
+        let recorded = mock.recorded();
+        assert_eq!(recorded.len(), 2, "two qq.com hops, none for evil.example");
+        let sent: Vec<&str> = recorded
+            .iter()
+            .map(|request| {
+                request
+                    .headers
+                    .iter()
+                    .find(|(key, _)| key == "cookie")
+                    .map(|(_, value)| value.as_str())
+                    .unwrap_or_default()
+            })
+            .collect();
+        // Inside the domain the harvest still accumulates hop by hop.
+        assert!(sent[0].contains("qrsig=QRSIG_VALUE"), "{}", sent[0]);
+        assert!(sent[1].contains("p_skey=P_SKEY_VALUE"), "{}", sent[1]);
+        assert_eq!(
+            collected.get("qqmusic_key").map(String::as_str),
+            Some("MUSIC_KEY_VALUE")
+        );
+    }
+
+    /// A first address off QQ's domain is not followed at all: the walk
+    /// makes no request and hands back what it was given.
+    #[tokio::test]
+    async fn a_login_walk_that_starts_off_domain_makes_no_request() {
+        let mock = Arc::new(MockTransport::new(|request| {
+            panic!("no request expected, got {}", request.url)
+        }));
+        let provider = QqMusicProvider::with_transports(
+            forbidden("business"),
+            Http::from_shared_mock(mock.clone()),
+        );
+        let given = BTreeMap::from([("qrsig".into(), "QRSIG_VALUE".into())]);
+        let collected = provider
+            .follow_redirects("https://evil.example/first?sig=QRSIG_VALUE", given.clone())
+            .await;
+        assert_eq!(collected, given);
+        assert!(mock.recorded().is_empty());
+    }
+
     #[test]
     fn strips_jsonp_shells() {
         assert_eq!(strip_jsonp("callback({\"a\":1});"), "{\"a\":1}");
