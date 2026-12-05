@@ -1,12 +1,12 @@
 # made by 100x verify mutate
 # command: cargo test --locked --all-features --lib -- download::tests::piece_retry_delay_follows_the_shared_backoff_curve transport::tests::exponential_backoff_grows_and_caps transport::tests::jitter_stays_bounded transport::tests::retry_after_header_is_respected_and_capped
-# defect: src/download.rs:1189 edit: the piece backoff starts below the shared curve
+# defect: src/download.rs:1260 edit: the piece backoff starts below the shared curve
 # exit: 101
-# digest: cca163499c0d1a87
-FAIL  backoff-one-curve. a planted defect made the check fail at src/download.rs:1189: edit: the piece backoff starts below the shared curve (exit 101)
+# digest: 2fdd8666c5f7355e
+FAIL  backoff-one-curve. a planted defect made the check fail at src/download.rs:1260: edit: the piece backoff starts below the shared curve (exit 101)
 Compiling musid-dli v0.2.1 (<project>)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.48s
-     Running unittests src/lib.rs (<project>/target/debug/deps/musid_dli-e13a151b35e9f436)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 17.22s
+     Running unittests src/lib.rs (~/.cache/musid/mutate-target/debug/deps/musid_dli-7e731aac069262f9)
 
 running 4 tests
 test transport::tests::exponential_backoff_grows_and_caps ... ok
@@ -18,14 +18,14 @@ failures:
 
 ---- download::tests::piece_retry_delay_follows_the_shared_backoff_curve stdout ----
 
-thread 'download::tests::piece_retry_delay_follows_the_shared_backoff_curve' (2913888) panicked at src/download.rs:1831:13:
-attempt 2: 1.372s is below 1.6s
+thread 'download::tests::piece_retry_delay_follows_the_shared_backoff_curve' (3076745) panicked at src/download.rs:1902:13:
+attempt 1: 789ms is below 800ms
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 
 
 failures:
     download::tests::piece_retry_delay_follows_the_shared_backoff_curve
 
-test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 857 filtered out; finished in 0.00s
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 871 filtered out; finished in 0.00s
 
 error: test failed, to rerun pass `--lib`

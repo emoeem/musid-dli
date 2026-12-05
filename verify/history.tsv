@@ -218,3 +218,43 @@ ts	id	event	commit	hash	note	result
 2026-12-05T07:52:25Z	cache-entry-expiry	run	60a8fb2	6b31bb068a3a5c8c	exit 0, 2.7 s	holds
 2026-12-05T07:52:27Z	lx-stdout-protocol-only	run	60a8fb2	a67b48790e37023a	exit 0, 0.2 s	holds
 2026-12-05T07:52:28Z	lx-answer-queue-bounded	run	60a8fb2	a67b48790e37023a	exit 0, 0.3 s	holds
+2026-12-05T08:14:44Z	download-md5-streamed	add	2c42ae6	4afbcd641ef95924	A download that names an MD5 is hashed over the bytes that reached the staging file and compared once, before the rename: a single connection's digest is taken as the stream is written, so the finished file is never read again; a multipart download reads it once; a wrong digest never reaches the destination.	unchecked
+2026-12-05T08:14:44Z	download-transfer-counts-own-bytes	add	2c42ae6	4afbcd641ef95924	A transfer reports the bytes it wrote itself, and a progress handle handed to a second download starts that download at zero: the multipart size check and the returned byte count never read the handle's running total.	unchecked
+2026-12-05T08:14:44Z	search-fanout-bounded	add	2c42ae6	c11cc788d020148c	However many search providers the registry holds, no more than SEARCH_FANOUT_LIMIT search at once, every provider is searched, and the merged result keeps registry order whichever provider answered first.	unchecked
+2026-12-05T08:16:57Z	download-md5-streamed	mutate	2c42ae6	4afbcd641ef95924	killed 6, survived 0, invalid 0. 6 planted. Report in verify/mutation/download-md5-streamed.txt	killed 6 of 6
+2026-12-05T08:17:41Z	download-transfer-counts-own-bytes	mutate	2c42ae6	4afbcd641ef95924	killed 2, survived 0, invalid 0. 2 planted. Report in verify/mutation/download-transfer-counts-own-bytes.txt	killed 2 of 2
+2026-12-05T08:18:02Z	search-fanout-bounded	mutate	2c42ae6	c11cc788d020148c	killed 4, survived 0, invalid 0. 4 planted. Report in verify/mutation/search-fanout-bounded.txt	killed 4 of 4
+2026-12-05T08:19:10Z	download-inflight-bound	mutate	2c42ae6	4afbcd641ef95924	killed 3, survived 0, invalid 0. 3 planted. Report in verify/mutation/download-inflight-bound.txt	killed 3 of 3
+2026-12-05T08:19:57Z	download-error-has-no-url	mutate	2c42ae6	4afbcd641ef95924	killed 2, survived 0, invalid 0. 2 planted. Report in verify/mutation/download-error-has-no-url.txt	killed 2 of 2
+2026-12-05T08:20:26Z	download-user-agent	mutate	2c42ae6	4afbcd641ef95924	killed 1, survived 0, invalid 0. 1 planted. Report in verify/mutation/download-user-agent.txt	killed 1 of 1
+2026-12-05T08:21:24Z	status-faces-agree	mutate	2c42ae6	bf26ba7203c98047	killed 3, survived 0, invalid 0. 3 planted. Report in verify/mutation/status-faces-agree.txt	killed 3 of 3
+2026-12-05T08:22:46Z	backoff-one-curve	mutate	2c42ae6	c4e399433b50629b	killed 4, survived 0, invalid 0. 4 planted. Report in verify/mutation/backoff-one-curve.txt	killed 4 of 4
+2026-12-05T08:23:17Z	status-faces-agree	run	2c42ae6	bf26ba7203c98047	exit 0, 0.2 s	holds
+2026-12-05T08:23:17Z	backoff-one-curve	run	2c42ae6	c4e399433b50629b	exit 0, 0.2 s	holds
+2026-12-05T08:23:17Z	transport-error-has-no-url	run	2c42ae6	3a72d2287bca0e54	exit 0, 0.2 s	holds
+2026-12-05T08:23:18Z	transport-body-bounded	run	2c42ae6	3a72d2287bca0e54	exit 0, 0.2 s	holds
+2026-12-05T08:23:18Z	transport-into-error-keeps-class	run	2c42ae6	3a72d2287bca0e54	exit 0, 0.2 s	holds
+2026-12-05T08:23:18Z	resolve-answer-usable	run	2c42ae6	3c917c2060884ded	exit 0, 0.2 s	holds
+2026-12-05T08:23:18Z	download-inflight-bound	run	2c42ae6	4afbcd641ef95924	exit 0, 0.4 s	holds
+2026-12-05T08:23:19Z	download-error-has-no-url	run	2c42ae6	4afbcd641ef95924	exit 0, 0.2 s	holds
+2026-12-05T08:23:19Z	download-user-agent	run	2c42ae6	4afbcd641ef95924	exit 0, 0.2 s	holds
+2026-12-05T08:23:19Z	lx-request-settles	run	2c42ae6	a67b48790e37023a	exit 0, 0.5 s	holds
+2026-12-05T08:23:20Z	lx-answer-bounded	run	2c42ae6	a67b48790e37023a	exit 0, 0.2 s	holds
+2026-12-05T08:23:20Z	inflate-bounded	run	2c42ae6	da09b2c6b1f44225	exit 0, 1.1 s	holds
+2026-12-05T08:23:21Z	kuwo-web-tier	run	2c42ae6	0f1bcd873486c6a6	exit 0, 0.2 s	holds
+2026-12-05T08:23:21Z	migu-tier-standin	run	2c42ae6	14d74840c5654c7f	exit 0, 0.2 s	holds
+2026-12-05T08:23:21Z	qq-login-stays-on-qq-com	run	2c42ae6	035245b395c62e3a	exit 0, 0.2 s	holds
+2026-12-05T08:23:21Z	provider-failure-keeps-class	run	2c42ae6	04044baa65acef93	exit 0, 0.2 s	holds
+2026-12-05T08:23:22Z	provider-host-transport-constructors	run	2c42ae6	78cbabe9ba117da6	exit 0, 0.2 s	holds
+2026-12-05T08:23:22Z	lrc-timestamp-format	run	2c42ae6	edb07873a53882a9	exit 0, 0.2 s	holds
+2026-12-05T08:23:22Z	cache-entry-expiry	run	2c42ae6	6b31bb068a3a5c8c	exit 0, 2.7 s	holds
+2026-12-05T08:23:25Z	lx-stdout-protocol-only	run	2c42ae6	a67b48790e37023a	exit 0, 0.2 s	holds
+2026-12-05T08:23:25Z	lx-answer-queue-bounded	run	2c42ae6	a67b48790e37023a	exit 0, 0.4 s	holds
+2026-12-05T08:23:25Z	download-md5-streamed	run	2c42ae6	4afbcd641ef95924	exit 0, 0.6 s	holds
+2026-12-05T08:23:26Z	download-transfer-counts-own-bytes	run	2c42ae6	4afbcd641ef95924	exit 0, 0.3 s	holds
+2026-12-05T08:23:26Z	search-fanout-bounded	run	2c42ae6	c11cc788d020148c	exit 0, 0.2 s	holds
+2026-12-05T08:23:34Z	status-faces-agree	sync	2c42ae6	bf26ba7203c98047	Read the diff of c7e495f in src/download.rs: the hunks move the MD5 check into what a transfer reports and stop download_ranges from reading its byte count off the progress handle. DownloadError::is_retryable, category and to_error did not change; the row's planted defects were run again (3 of 3 caught) and the row's command passes on the code as it is.	holds
+2026-12-05T08:23:35Z	backoff-one-curve	sync	2c42ae6	c4e399433b50629b	Read the diff of c7e495f in src/download.rs: the hunks are the MD5 gate and the reset of the progress handle at the start of a download. RETRY_POLICY, retry_delay and sleep_before_retry did not change; the row's planted defects were run again (4 of 4 caught) and the row's command passes on the code as it is.	holds
+2026-12-05T08:23:35Z	download-inflight-bound	sync	2c42ae6	4afbcd641ef95924	Read the diff of c7e495f in src/download.rs: in download_ranges only the byte count changed, from the progress handle to the sum of the plan, because every piece reports success only after writing its own length. The clamp, the in-flight loop and the abort on the first failure are as before; the planted defects were run again (3 of 3 caught) and the row's command passes on the code as it is.	holds
+2026-12-05T08:23:35Z	download-error-has-no-url	sync	2c42ae6	4afbcd641ef95924	Read the diff of c7e495f in src/download.rs: network_error and url_host did not change; the hunks are the MD5 gate and the reset of the progress handle. The row's planted defects were run again (2 of 2 caught) and the row's command passes on the code as it is.	holds
+2026-12-05T08:23:35Z	download-user-agent	sync	2c42ae6	4afbcd641ef95924	Read the diff of c7e495f in src/download.rs: USER_AGENT and the client builder did not change; the hunks are the MD5 gate and the reset of the progress handle. The row's planted defect was run again (1 of 1 caught) and the row's command passes on the code as it is.	holds

@@ -1,12 +1,12 @@
 # made by 100x verify mutate
 # command: cargo test --locked --all-features --lib -- download::tests::user_agent_names_the_crate_version
-# defect: src/download.rs:64 edit: the user agent names an old version
+# defect: src/download.rs:70 edit: the user agent names an old version
 # exit: 101
-# digest: cd7c07392c06e101
-FAIL  download-user-agent. a planted defect made the check fail at src/download.rs:64: edit: the user agent names an old version (exit 101)
+# digest: 10029b1bcc7b6642
+FAIL  download-user-agent. a planted defect made the check fail at src/download.rs:70: edit: the user agent names an old version (exit 101)
 Compiling musid-dli v0.2.1 (<project>)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.50s
-     Running unittests src/lib.rs (<project>/target/debug/deps/musid_dli-e13a151b35e9f436)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.96s
+     Running unittests src/lib.rs (~/.cache/musid/mutate-target/debug/deps/musid_dli-7e731aac069262f9)
 
 running 1 test
 test download::tests::user_agent_names_the_crate_version ... FAILED
@@ -15,7 +15,7 @@ failures:
 
 ---- download::tests::user_agent_names_the_crate_version stdout ----
 
-thread 'download::tests::user_agent_names_the_crate_version' (2912919) panicked at src/download.rs:1780:9:
+thread 'download::tests::user_agent_names_the_crate_version' (3062771) panicked at src/download.rs:1851:9:
 assertion `left == right` failed
   left: "musid-dli/0.1"
  right: "musid-dli/0.2.1"
@@ -25,6 +25,6 @@ note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 failures:
     download::tests::user_agent_names_the_crate_version
 
-test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 860 filtered out; finished in 0.00s
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 874 filtered out; finished in 0.00s
 
 error: test failed, to rerun pass `--lib`

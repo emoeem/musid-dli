@@ -13,5 +13,5 @@ Edits are single and come from a fixed list, so a defect that needs two is not m
 The automatic edits read JavaScript and TypeScript. --edits takes a list of edits for any other language.
 
 every defect
-  killed    src/download.rs:284  edit: the request URL stays in the download error. exit 101
-  killed    src/download.rs:298  edit: the log line prints the userinfo instead of the host. exit 101
+  killed    src/download.rs:290  edit: the request URL stays in the download error. exit 101
+  killed    src/download.rs:304  edit: the log line prints the userinfo instead of the host. exit 101

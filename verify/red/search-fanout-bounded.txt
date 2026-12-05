@@ -1,0 +1,31 @@
+# made by 100x verify mutate
+# command: cargo test --locked --no-default-features --lib -- search::fanout_tests::at_most_the_fanout_limit_of_providers_search_at_once search::fanout_tests::the_result_keeps_registry_order_whichever_provider_answers_first
+# defect: src/search.rs:167 edit: every provider searches at once
+# exit: 101
+# digest: e3cc9bc88652a5b0
+FAIL  search-fanout-bounded. a planted defect made the check fail at src/search.rs:167: edit: every provider searches at once (exit 101)
+Compiling musid-dli v0.2.1 (<project>)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.19s
+     Running unittests src/lib.rs (~/.cache/musid/mutate-target/debug/deps/musid_dli-dc22e925fbb2df5d)
+
+running 2 tests
+test search::fanout_tests::the_result_keeps_registry_order_whichever_provider_answers_first ... ok
+test search::fanout_tests::at_most_the_fanout_limit_of_providers_search_at_once ... FAILED
+
+failures:
+
+---- search::fanout_tests::at_most_the_fanout_limit_of_providers_search_at_once stdout ----
+
+thread 'search::fanout_tests::at_most_the_fanout_limit_of_providers_search_at_once' (3053414) panicked at src/search.rs:1011:9:
+assertion `left == right` failed: the limit many searches were open together, and never more
+  left: 259
+ right: 256
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    search::fanout_tests::at_most_the_fanout_limit_of_providers_search_at_once
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 128 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`

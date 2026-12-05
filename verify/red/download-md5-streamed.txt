@@ -1,0 +1,35 @@
+# made by 100x verify mutate
+# command: cargo test --locked --all-features --lib -- download::http_tests::the_md5_gate_reads_the_finished_file_once_at_most download::http_tests::md5_verification_gates_the_finished_file
+# defect: src/download.rs:729 edit: a single connection keeps no hash of the stream
+# exit: 101
+# digest: 766fdaff12dda8d2
+FAIL  download-md5-streamed. a planted defect made the check fail at src/download.rs:729: edit: a single connection keeps no hash of the stream (exit 101)
+Compiling musid-dli v0.2.1 (<project>)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 18.30s
+     Running unittests src/lib.rs (~/.cache/musid/mutate-target/debug/deps/musid_dli-7e731aac069262f9)
+
+running 2 tests
+test download::http_tests::md5_verification_gates_the_finished_file ... FAILED
+test download::http_tests::the_md5_gate_reads_the_finished_file_once_at_most ... FAILED
+
+failures:
+
+---- download::http_tests::md5_verification_gates_the_finished_file stdout ----
+
+thread 'download::http_tests::md5_verification_gates_the_finished_file' (3049618) panicked at src/download.rs:2779:9:
+the transfer reported no MD5
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- download::http_tests::the_md5_gate_reads_the_finished_file_once_at_most stdout ----
+
+thread 'download::http_tests::the_md5_gate_reads_the_finished_file_once_at_most' (3049619) panicked at src/download.rs:2851:48:
+called `Result::unwrap()` on an `Err` value: Other("the transfer reported no MD5")
+
+
+failures:
+    download::http_tests::md5_verification_gates_the_finished_file
+    download::http_tests::the_md5_gate_reads_the_finished_file_once_at_most
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 873 filtered out; finished in 0.22s
+
+error: test failed, to rerun pass `--lib`

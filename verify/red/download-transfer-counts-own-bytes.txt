@@ -1,0 +1,30 @@
+# made by 100x verify mutate
+# command: cargo test --locked --all-features --lib -- download::http_tests::a_reused_progress_handle_counts_the_download_at_hand
+# defect: src/download.rs:505 edit: a reused progress handle keeps the earlier download's count
+# exit: 101
+# digest: 70b228a871b4535e
+FAIL  download-transfer-counts-own-bytes. a planted defect made the check fail at src/download.rs:505: edit: a reused progress handle keeps the earlier download's count (exit 101)
+Compiling musid-dli v0.2.1 (<project>)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.97s
+     Running unittests src/lib.rs (~/.cache/musid/mutate-target/debug/deps/musid_dli-7e731aac069262f9)
+
+running 1 test
+test download::http_tests::a_reused_progress_handle_counts_the_download_at_hand ... FAILED
+
+failures:
+
+---- download::http_tests::a_reused_progress_handle_counts_the_download_at_hand stdout ----
+
+thread 'download::http_tests::a_reused_progress_handle_counts_the_download_at_hand' (3051899) panicked at src/download.rs:2891:13:
+assertion `left == right` failed: the handle counts the download at hand
+  left: 6291470
+ right: 3145735
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    download::http_tests::a_reused_progress_handle_counts_the_download_at_hand
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 874 filtered out; finished in 0.10s
+
+error: test failed, to rerun pass `--lib`

@@ -2,11 +2,11 @@
 # command: cargo test --locked --all-features --lib -- download::tests::http_status_retry_and_category_agree_with_the_shared_classifier
 # defect: src/retry.rs:85 edit: 408 is no longer transient
 # exit: 101
-# digest: a6211af8330f42a9
+# digest: b3c044ad55c828b8
 FAIL  status-faces-agree. a planted defect made the check fail at src/retry.rs:85: edit: 408 is no longer transient (exit 101)
 Compiling musid-dli v0.2.1 (<project>)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.24s
-     Running unittests src/lib.rs (<project>/target/debug/deps/musid_dli-e13a151b35e9f436)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 16.34s
+     Running unittests src/lib.rs (~/.cache/musid/mutate-target/debug/deps/musid_dli-7e731aac069262f9)
 
 running 1 test
 test download::tests::http_status_retry_and_category_agree_with_the_shared_classifier ... FAILED
@@ -15,7 +15,7 @@ failures:
 
 ---- download::tests::http_status_retry_and_category_agree_with_the_shared_classifier stdout ----
 
-thread 'download::tests::http_status_retry_and_category_agree_with_the_shared_classifier' (2938274) panicked at src/download.rs:1801:13:
+thread 'download::tests::http_status_retry_and_category_agree_with_the_shared_classifier' (3068340) panicked at src/download.rs:1872:13:
 assertion `left == right` failed: status 408 through TransportError::into_error
   left: true
  right: false
@@ -25,6 +25,6 @@ note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 failures:
     download::tests::http_status_retry_and_category_agree_with_the_shared_classifier
 
-test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 860 filtered out; finished in 0.00s
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 874 filtered out; finished in 0.00s
 
 error: test failed, to rerun pass `--lib`

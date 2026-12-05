@@ -14,5 +14,5 @@ The automatic edits read JavaScript and TypeScript. --edits takes a list of edit
 
 every defect
   killed    src/retry.rs:85  edit: 408 is no longer transient. exit 101
-  killed    src/transport.rs:298  edit: the bridge maps 408 to a permanent failure. exit 101
-  killed    src/download.rs:175  edit: the download engine stops resending 408. exit 101
+  killed    src/transport.rs:302  edit: the bridge maps 408 to a permanent failure. exit 101
+  killed    src/download.rs:181  edit: the download engine stops resending 408. exit 101
