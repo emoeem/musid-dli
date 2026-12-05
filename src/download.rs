@@ -285,13 +285,17 @@ fn network_error(error: reqwest::Error) -> DownloadError {
 }
 
 /// The host of a URL and nothing after it: no path, and above all no query,
-/// where a signed URL keeps its credentials. `<unparsed>` when the string
-/// does not start with `scheme://`.
+/// where a signed URL keeps its credentials. Userinfo is dropped for the
+/// same reason: only what follows the last `@` is a host. `<unparsed>` when
+/// the string does not start with `scheme://`.
 fn url_host(url: &str) -> &str {
     let Some((_, rest)) = url.split_once("://") else {
         return "<unparsed>";
     };
-    rest.split(['/', '?', '#']).next().unwrap_or(rest)
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host)
 }
 
 /// Download progress. Callers poll a snapshot; the download task never blocks.
@@ -1847,6 +1851,11 @@ mod tests {
         assert_eq!(url_host("https://[::1]:443/a.mp3"), "[::1]:443");
         assert_eq!(url_host("https://example.com?q=1"), "example.com");
         assert_eq!(url_host("https://example.com/#frag"), "example.com");
+        // Userinfo is a credential: it never reaches the log line.
+        assert_eq!(
+            url_host("https://user:secret@cdn.example.com:8443/a.mp4?vkey=V"),
+            "cdn.example.com:8443"
+        );
         assert_eq!(url_host("/relative/path"), "<unparsed>");
     }
 
