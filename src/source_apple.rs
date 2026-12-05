@@ -69,10 +69,12 @@ impl AppleMusicProvider {
             token_fetched_at: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
     }
-    /// Test seam: inject a transport handle (a mock in unit tests). The
-    /// production constructor is [`AppleMusicProvider::new`]. Test-only so
-    /// non-test builds see no dead constructor.
-    #[cfg(test)]
+    /// Build the provider on a host-supplied transport: a
+    /// [`crate::ClientProfile`] with the host's proxy and
+    /// timeout budget through [`Http::from_profile`], or any
+    /// [`Transport`](crate::transport::Transport) through [`Http::new`].
+    /// [`AppleMusicProvider::new`] is the same construction on the provider's default
+    /// profile.
     pub fn with_transport(http: Http) -> Self {
         Self {
             http,

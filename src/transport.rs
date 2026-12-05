@@ -19,35 +19,53 @@
 //! Providers keep every platform-specific concern (signatures, cookie
 //! whitelists, decoders, host failover); the resolve layer (StreamCache and
 //! ProviderHealthMonitor) sits above this seam and is untouched.
-#![allow(dead_code)]
-//!
-//! The allow above mirrors `retry.rs`: the module lands before its consumers
-//! (the eleven provider migration slices), so some helpers are unused until
-//! those slices switch their request faces over.
 //!
 //! ## Host transport injection (0.2.1)
 //!
 //! The seam is public: hosts that want their own proxy/timeout budget (or an
 //! entirely custom transport) construct a provider through its
-//! `with_transport` constructor instead of `new()`:
+//! `with_transport` constructor instead of `new()`. Every reqwest-bearing
+//! provider has one, each under its own feature (`source-netease`,
+//! `source-qqmusic`, ...):
 //!
-//! ```ignore
-//! // (feature-gated providers: compile this under source-netease)
-//! use musid_dli::{ClientProfile, Http, source_netease::NeteaseProvider};
+//! ```no_run
+//! use musid_dli::{ClientProfile, Http};
 //!
 //! let profile = ClientProfile {
 //!     proxy: Some("http://127.0.0.1:7890".into()),
 //!     timeout: Some(std::time::Duration::from_secs(20)),
 //!     ..ClientProfile::provider_default()
 //! };
-//! let provider = NeteaseProvider::with_transport(Http::from_profile(&profile));
+//! // Under `source-netease`:
+//! // let provider = musid_dli::source_netease::NeteaseProvider::with_transport(Http::from_profile(&profile));
+//! let _http = Http::from_profile(&profile);
 //! ```
 //!
-//! `Http` is a cloneable handle over any [`Transport`] implementation —
-//! `Http::new(my_transport)` rides a fully custom stack (a shared client
-//! pool, a gRPC sidecar, a test mock). QQ Music and Migu additionally take a
-//! second handle through `with_transports` (their login/listen faces ride a
-//! separate client).
+//! `Http` is a cloneable handle over any [`Transport`] implementation:
+//! [`Http::new`] takes a custom stack (a shared client pool, a gRPC sidecar,
+//! a test mock), and `Box<dyn Transport>` / `Arc<dyn Transport>` are
+//! transports themselves. QQ Music and Migu additionally take a second
+//! handle through `with_transports` (their login/listen faces ride a
+//! separate client). `tests/transport_injection.rs` compiles this
+//! composition for every provider, so a constructor that falls back behind
+//! `#[cfg(test)]` fails the suite instead of the host.
+//!
+//! ## What the transport promises the host
+//!
+//! - An error never carries a request URL. Provider URLs hold signatures,
+//!   tokens and vkeys in the query, so [`ReqwestTransport`] strips the URL
+//!   from every reqwest error before it becomes a [`TransportError`], and a
+//!   [`ClientProfile`] proxy is never printed.
+//! - A response body is bounded. `ReqwestTransport` refuses a body larger
+//!   than its limit ([`ReqwestTransport::DEFAULT_MAX_RESPONSE_BYTES`] unless
+//!   the host sets another one) by `Content-Length` and again while it reads,
+//!   so a hostile endpoint cannot grow the host's memory without bound. The
+//!   download engine streams through its own client and is not affected.
+//! - A failure keeps its class. [`TransportError::into_error`] turns a
+//!   connection failure into [`crate::Error::Network`], an exhausted 429 into
+//!   [`crate::Error::RateLimited`] and an exhausted 5xx into
+//!   [`crate::Error::Unavailable`], so `Error::is_retryable` and the
+//!   negative cache see what actually happened.
 
 use std::{
     collections::VecDeque,
@@ -244,22 +262,71 @@ pub enum TransportError {
 }
 
 impl TransportError {
-    /// Convenience mapping into the crate error with the provider id and
-    /// call-site label (`Error::Provider { message: "{label}: {self}" }`).
-    ///
-    /// The default text is NOT byte-identical with every provider today: eapi
-    /// errors carry no label prefix (`source_netease.rs:229,240`), session
-    /// expiry reads "login required or session expired" in netease/qq/kugou
-    /// and "login required" in kuwo, and fivesing prefixes parse failures with
-    /// "parse failed: ". Slices that must preserve exact host-visible texts
-    /// map the variants themselves (see TRANSPORT_DESIGN.md §5.5 row 7);
-    /// this helper is the fallback, not a mandate.
+    /// The 0.2.1 name of [`Self::into_error`], kept so those callers keep
+    /// compiling. It classifies the same way, so a connection failure is
+    /// [`crate::Error::Network`] and never the non-retryable catch-all.
     pub fn into_provider_error(self, provider: &str, label: &str) -> crate::Error {
-        crate::Error::Provider {
-            provider: provider.to_owned(),
-            message: format!("{label}: {self}"),
+        self.into_error(provider, label)
+    }
+
+    /// Typed bridge into the crate error. A failure the host can recover
+    /// from by resending keeps its class, so [`crate::Error::is_retryable`]
+    /// and the negative cache see what actually happened:
+    ///
+    /// - [`TransportError::Transport`] (connection, DNS, TLS, timeout, a body
+    ///   that broke off) is [`crate::Error::Network`];
+    /// - [`TransportError::Status`] for 408 is [`crate::Error::Network`], for
+    ///   429 [`crate::Error::RateLimited`] and for 5xx
+    ///   [`crate::Error::Unavailable`]: the engine only returns these after
+    ///   its own retry budget is spent, and a host that waits longer may
+    ///   still succeed;
+    /// - every other failure (`Build`, a permanent 4xx, `Body`, `Api`) is the
+    ///   legacy [`crate::Error::Provider`] text, `"{label}: {error}"`.
+    ///
+    /// The label and the error text go into the controlled
+    /// [`crate::ErrorDetail`] slot, in the `"{label}: {error}"` shape the
+    /// migrated providers already use.
+    pub fn into_error(self, provider: &str, label: &str) -> crate::Error {
+        use crate::{Error, ErrorDetail};
+        let detail = |text: String| Some(ErrorDetail::new(format!("{label}: {text}")));
+        match self {
+            TransportError::Transport(text) => Error::Network {
+                provider: Some(provider.into()),
+                detail: detail(text),
+            },
+            TransportError::Status(text) => match status_code(&text) {
+                Some(408) => Error::Network {
+                    provider: Some(provider.into()),
+                    detail: detail(text),
+                },
+                Some(429) => Error::RateLimited {
+                    provider: Some(provider.into()),
+                    retry_after: None,
+                    detail: detail(text),
+                },
+                Some(code) if (500..600).contains(&code) => Error::Unavailable {
+                    provider: Some(provider.into()),
+                    detail: detail(text),
+                },
+                _ => Error::Provider {
+                    provider: provider.into(),
+                    message: format!("{label}: {text}"),
+                },
+            },
+            // Built here, not through `into_provider_error`: that name now
+            // calls this function, so going back through it would recurse.
+            other => Error::Provider {
+                provider: provider.into(),
+                message: format!("{label}: {other}"),
+            },
         }
     }
+}
+
+/// The numeric status of a `Status` text the engine wrote (`"HTTP 429"`).
+/// `None` for any other text.
+fn status_code(text: &str) -> Option<u16> {
+    text.strip_prefix("HTTP ")?.trim().parse().ok()
 }
 
 /// Knobs for building the reqwest client. Every field maps one of the twelve
@@ -345,7 +412,14 @@ impl RetryPolicy {
 /// Backoff for `attempt` (zero-based): `base * 2^min(attempt, 6)` capped at
 /// `max_delay`, raised to the clamped `Retry-After` when the server sent one,
 /// plus `[0, jitter]` on top. Pure so the matrix is unit-testable.
-fn next_delay(policy: &RetryPolicy, attempt: usize, retry_after: Option<Duration>) -> Duration {
+///
+/// The one backoff in the crate: the download engine's per-piece retry runs
+/// on the same curve with its own [`RetryPolicy`] (`download.rs`).
+pub(crate) fn next_delay(
+    policy: &RetryPolicy,
+    attempt: usize,
+    retry_after: Option<Duration>,
+) -> Duration {
     let exponent = attempt.min(6) as u32;
     let mut delay = policy
         .base_delay
@@ -395,6 +469,29 @@ pub trait Transport: Send + Sync + 'static {
     async fn send(&self, request: &TransportRequest) -> Result<TransportResponse, TransportError>;
 }
 
+// A shared or boxed transport is still a transport, so `Http::new` takes a
+// host's `Arc<dyn Transport>` (one client pool behind several handles).
+#[async_trait]
+impl Transport for std::sync::Arc<dyn Transport> {
+    async fn send(&self, request: &TransportRequest) -> Result<TransportResponse, TransportError> {
+        (**self).send(request).await
+    }
+}
+
+#[async_trait]
+impl Transport for Box<dyn Transport> {
+    async fn send(&self, request: &TransportRequest) -> Result<TransportResponse, TransportError> {
+        (**self).send(request).await
+    }
+}
+
+/// Strip the request URL from a reqwest error. Provider URLs carry
+/// signatures, tokens and vkeys in the query and reqwest prints the whole
+/// URL, so the text a host or a log line sees is the failure without it.
+fn redacted(error: reqwest::Error) -> String {
+    error.without_url().to_string()
+}
+
 /// Cloneable handle providers hold instead of a raw `reqwest::Client`.
 /// `from_profile` builds the reqwest-backed transport, `from_mock` injects the
 /// test seam.
@@ -410,8 +507,21 @@ impl std::fmt::Debug for Http {
 }
 
 impl Http {
+    /// A handle over the reqwest transport built from `profile`, with the
+    /// default response size limit.
     pub fn from_profile(profile: &ClientProfile) -> Self {
         Self::new(ReqwestTransport::from_profile(profile))
+    }
+
+    /// The same, with a response size limit of `max_response_bytes`. A
+    /// provider response is JSON or a few megabytes of encoded lyrics, so the
+    /// default ([`ReqwestTransport::DEFAULT_MAX_RESPONSE_BYTES`]) fits every
+    /// shipped provider; raise it for a custom endpoint that answers larger.
+    pub fn from_profile_with_max_body(profile: &ClientProfile, max_response_bytes: u64) -> Self {
+        Self::new(ReqwestTransport::from_profile_with_max_body(
+            profile,
+            max_response_bytes,
+        ))
     }
 
     /// Test seam. The mock is wrapped here; when the test also needs the
@@ -429,7 +539,10 @@ impl Http {
         }
     }
 
-    fn new(inner: impl Transport) -> Self {
+    /// A handle over any [`Transport`]: a host's own stack, a shared client
+    /// pool, or a mock. `Box<dyn Transport>` and `Arc<dyn Transport>` are
+    /// transports themselves.
+    pub fn new(inner: impl Transport) -> Self {
         Self {
             inner: std::sync::Arc::new(inner),
         }
@@ -512,9 +625,13 @@ impl Http {
                 Ok(response) => response,
                 // `Build` means the request never went out (invalid URL or
                 // header value, or a mock script ran dry): deterministic, so
-                // resending cannot help. Short-circuit instead of burning the
-                // retry budget on it.
-                Err(error @ TransportError::Build(_)) => return Err(error),
+                // resending cannot help. `Body` means the transport refused
+                // the answer itself (over the size limit), which is just as
+                // deterministic. Short-circuit instead of burning the retry
+                // budget on it.
+                Err(error @ (TransportError::Build(_) | TransportError::Body(_))) => {
+                    return Err(error);
+                }
                 Err(error) => {
                     if request.idempotent && attempt < transport_budget {
                         tokio::time::sleep(next_delay(policy, attempt, None)).await;
@@ -575,13 +692,73 @@ impl Http {
 /// The reqwest-backed [`Transport`], built from a [`ClientProfile`].
 pub struct ReqwestTransport {
     client: reqwest::Client,
+    max_response_bytes: u64,
 }
 
 impl ReqwestTransport {
+    /// Response bodies larger than this are refused before they are buffered.
+    /// The largest shipped provider answer is a few megabytes of encoded
+    /// lyrics; this leaves room for one and stops a hostile endpoint from
+    /// growing the host's memory without bound.
+    pub const DEFAULT_MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
+
+    /// The transport with the default response size limit
+    /// ([`Self::DEFAULT_MAX_RESPONSE_BYTES`]).
     pub fn from_profile(profile: &ClientProfile) -> Self {
+        Self::from_profile_with_max_body(profile, Self::DEFAULT_MAX_RESPONSE_BYTES)
+    }
+
+    /// The transport with a response size limit of `max_response_bytes`. The
+    /// limit is checked against `Content-Length` and again on every chunk
+    /// read, so a missing or lying header gets caught too.
+    pub fn from_profile_with_max_body(profile: &ClientProfile, max_response_bytes: u64) -> Self {
         Self {
             client: build_client(profile),
+            max_response_bytes,
         }
+    }
+
+    /// Read a response body up to `max_response_bytes`.
+    ///
+    /// `Content-Length` is checked first, when there is one. The body is then
+    /// read chunk by chunk and the running total is checked, so a response
+    /// without the header, or with a wrong one, is refused at the same bound
+    /// instead of after the whole body is in memory.
+    async fn read_bounded(
+        response: &mut reqwest::Response,
+        max_response_bytes: u64,
+    ) -> Result<Vec<u8>, TransportError> {
+        let too_large = |seen: u64| {
+            TransportError::Body(format!(
+                "response body exceeds the {max_response_bytes} byte limit (at least {seen} bytes)"
+            ))
+        };
+        if let Some(len) = response.content_length()
+            && len > max_response_bytes
+        {
+            return Err(too_large(len));
+        }
+        // Reserve at most a MiB up front: a lying header must not make the
+        // allocation the thing that grows without bound.
+        let upfront = response
+            .content_length()
+            .unwrap_or(0)
+            .min(max_response_bytes)
+            .min(1 << 20) as usize;
+        let mut body = Vec::with_capacity(upfront);
+        let mut seen: u64 = 0;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| TransportError::Transport(redacted(error)))?
+        {
+            seen = seen.saturating_add(chunk.len() as u64);
+            if seen > max_response_bytes {
+                return Err(too_large(seen));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
     }
 
     /// Build one reqwest request; exposed for tests and kept deterministic
@@ -605,9 +782,10 @@ impl ReqwestTransport {
         if let Some(timeout) = request.timeout {
             builder = builder.timeout(timeout);
         }
-        builder
+        let builder = builder
             .build()
-            .map_err(|error| TransportError::Build(error.to_string()))
+            .map_err(|error| TransportError::Build(redacted(error)))?;
+        Ok(builder)
     }
 }
 
@@ -645,12 +823,14 @@ fn build_client(profile: &ClientProfile) -> reqwest::Client {
             // A malformed proxy URL used to be dropped silently: the host
             // believed it was proxied while every request went out direct.
             // Warn loudly and keep going direct (the request itself is still
-            // well-formed), so the misconfiguration is visible in logs.
+            // well-formed), so the misconfiguration is visible in logs. The
+            // proxy value itself is not printed: a proxy URL can carry
+            // `user:password@`.
             Err(error) => {
                 tracing::warn!(
-                    "ignoring malformed proxy URL {:?}: {} (requests will go out direct)",
-                    proxy,
-                    error
+                    "ignoring malformed proxy URL ({} characters): {} (requests will go out direct)",
+                    proxy.chars().count(),
+                    redacted(error)
                 );
             }
         }
@@ -679,11 +859,11 @@ fn build_client(profile: &ClientProfile) -> reqwest::Client {
 impl Transport for ReqwestTransport {
     async fn send(&self, request: &TransportRequest) -> Result<TransportResponse, TransportError> {
         let req = self.build_request(request)?;
-        let response = self
+        let mut response = self
             .client
             .execute(req)
             .await
-            .map_err(|error| TransportError::Transport(error.to_string()))?;
+            .map_err(|error| TransportError::Transport(redacted(error)))?;
         let status = response.status().as_u16();
         let url = Some(response.url().to_string());
         let headers = response
@@ -700,11 +880,7 @@ impl Transport for ReqwestTransport {
                 )
             })
             .collect();
-        let body = response
-            .bytes()
-            .await
-            .map_err(|error| TransportError::Transport(error.to_string()))?
-            .to_vec();
+        let body = Self::read_bounded(&mut response, self.max_response_bytes).await?;
         Ok(TransportResponse {
             status,
             headers,
@@ -890,7 +1066,7 @@ mod tests {
             (503, true),
             (404, false),
             (400, false),
-            (408, false),
+            (408, true),
         ];
         for (status, recovers) in matrix {
             let mut script: Vec<Result<TransportResponse, TransportError>> = if recovers {
@@ -1381,6 +1557,167 @@ mod tests {
             .build_request(&TransportRequest::get("::::not-a-url::::"))
             .expect_err("invalid URL must surface as Build");
         assert!(matches!(error, TransportError::Build(_)));
+    }
+
+    #[test]
+    fn into_error_keeps_the_class_of_a_failure() {
+        use crate::ErrorCategory;
+        let cases: [(TransportError, ErrorCategory, bool); 8] = [
+            (
+                TransportError::Transport("error sending request".into()),
+                ErrorCategory::Network,
+                true,
+            ),
+            (
+                TransportError::Status("HTTP 408".into()),
+                ErrorCategory::Network,
+                true,
+            ),
+            (
+                TransportError::Status("HTTP 429".into()),
+                ErrorCategory::RateLimited,
+                true,
+            ),
+            (
+                TransportError::Status("HTTP 503".into()),
+                ErrorCategory::Unavailable,
+                true,
+            ),
+            (
+                TransportError::Status("HTTP 404".into()),
+                ErrorCategory::Provider,
+                false,
+            ),
+            (
+                TransportError::Build("invalid header value".into()),
+                ErrorCategory::Provider,
+                false,
+            ),
+            (
+                TransportError::Api("API code 881: bad".into()),
+                ErrorCategory::Provider,
+                false,
+            ),
+            (
+                TransportError::SessionExpired,
+                ErrorCategory::Provider,
+                false,
+            ),
+        ];
+        for (error, category, retryable) in cases {
+            let mapped = error.into_error("kugou", "search");
+            assert_eq!(mapped.category(), category, "{mapped}");
+            assert_eq!(mapped.is_retryable(), retryable, "{mapped}");
+            // The provider id survives on every path.
+            assert_eq!(mapped.provider_id(), Some("kugou"), "{mapped}");
+        }
+        // The permanent failures keep the exact text the catch-all wrote.
+        assert_eq!(
+            TransportError::Status("HTTP 404".into())
+                .into_error("kugou", "search")
+                .to_string(),
+            "provider kugou failed: search: HTTP 404"
+        );
+        // A retryable failure keeps the label and the text in its detail.
+        let mapped =
+            TransportError::Transport("operation timed out".into()).into_error("kugou", "search");
+        assert_eq!(mapped.detail(), Some("search: operation timed out"));
+    }
+
+    /// One canned raw HTTP response on a fresh loopback port.
+    fn serve(response: String) -> std::net::SocketAddr {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+        });
+        addr
+    }
+
+    fn head(status: &str, headers: &str) -> String {
+        format!("HTTP/1.1 {status}\r\n{headers}Connection: close\r\n\r\n")
+    }
+
+    #[tokio::test]
+    async fn reqwest_error_text_carries_no_request_url() {
+        // A loopback port that just closed: the connection is refused.
+        let addr = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap()
+        };
+        let http = Http::from_profile(&ClientProfile {
+            timeout: Some(Duration::from_secs(5)),
+            ..ClientProfile::provider_default()
+        });
+        let request = TransportRequest::get(format!(
+            "http://{addr}/search?w_rid=SIGNATURE_VALUE&token=SECRET_TOKEN&vkey=VKEY_VALUE"
+        ));
+        let error = http.send_once(&request).await.unwrap_err();
+        let text = error.to_string();
+        assert!(!text.is_empty());
+        for secret in ["SIGNATURE_VALUE", "SECRET_TOKEN", "VKEY_VALUE", "/search?"] {
+            assert!(!text.contains(secret), "{text}");
+        }
+        // The typed bridge hands that same clean text to the host.
+        let mapped = error.into_error("kugou", "search");
+        assert!(mapped.is_retryable());
+        assert!(!mapped.to_string().contains("SECRET_TOKEN"));
+    }
+
+    #[tokio::test]
+    async fn response_body_is_bounded() {
+        let profile = ClientProfile {
+            timeout: Some(Duration::from_secs(5)),
+            ..ClientProfile::provider_default()
+        };
+        let http = Http::from_profile_with_max_body(&profile, 1024);
+
+        // A body of exactly the limit is returned whole.
+        let addr = serve(head("200 OK", "Content-Length: 1024\r\n") + &"a".repeat(1024));
+        let response = http
+            .send_once(&TransportRequest::get(format!("http://{addr}/")))
+            .await
+            .unwrap();
+        assert_eq!(response.body.len(), 1024);
+
+        // A declared body over the limit is refused before it is read.
+        let addr = serve(head("200 OK", "Content-Length: 65536\r\n") + &"a".repeat(65536));
+        let error = http
+            .send_once(&TransportRequest::get(format!("http://{addr}/")))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, TransportError::Body(text) if text.contains("exceeds the 1024 byte limit")),
+            "{error}"
+        );
+
+        // No Content-Length: the limit holds while the body streams in.
+        let chunked = {
+            let mut out = head("200 OK", "Transfer-Encoding: chunked\r\n");
+            for _ in 0..64 {
+                out.push_str("400\r\n");
+                out.push_str(&"b".repeat(1024));
+                out.push_str("\r\n");
+            }
+            out.push_str("0\r\n\r\n");
+            out
+        };
+        let addr = serve(chunked);
+        let error = http
+            .send_once(&TransportRequest::get(format!("http://{addr}/")))
+            .await
+            .unwrap_err();
+        let TransportError::Body(text) = &error else {
+            panic!("expected a body limit error, got {error}")
+        };
+        // It gave up at the limit (one chunk over), not after 64 chunks.
+        assert!(text.contains("at least 2048 bytes"), "{text}");
     }
 
     #[test]

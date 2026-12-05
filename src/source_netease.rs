@@ -65,11 +65,11 @@ impl NeteaseProvider {
         }
     }
 
-    /// Test seam: inject a transport handle (a mock in unit tests). The
-    /// production constructor is [`NeteaseProvider::new`], whose profile
-    /// carries the client-level NetEase UA. Test-only so non-test builds see
-    /// no dead constructor.
-    #[cfg(test)]
+    /// Build the provider on a host-supplied transport: a
+    /// [`crate::ClientProfile`] with the host's proxy and
+    /// timeout budget through [`Http::from_profile`], or any
+    /// [`Transport`](crate::transport::Transport) through [`Http::new`].
+    /// Every request carries the NetEase UA and Referer either way.
     pub fn with_transport(http: Http) -> Self {
         Self {
             http,
@@ -178,7 +178,7 @@ impl NeteaseProvider {
             Err(TransportError::Api(text)) => Err(api_code_error(Some(label), &text)),
             Err(error) => {
                 tracing::debug!("NetEase {label} failed: {error}");
-                Err(perr(format!("{label}: {error}")))
+                Err(error.into_error(ID, label))
             }
         }
     }
@@ -1150,9 +1150,9 @@ impl QrAuthenticationProvider for NeteaseProvider {
                             value["message"].as_str().unwrap_or("unexpected response")
                         )))
                     }
-                    Err(error) => last_error = Some(perr(error.to_string())),
+                    Err(error) => last_error = Some(error.into_error(ID, "QR login key request")),
                 },
-                Err(error) => last_error = Some(perr(error.to_string())),
+                Err(error) => last_error = Some(error.into_error(ID, "QR login key request")),
             }
         }
         Err(last_error.unwrap_or_else(|| perr("all QR login hosts failed")))
@@ -1242,10 +1242,12 @@ impl QrAuthenticationProvider for NeteaseProvider {
                                 display_name,
                             });
                         }
-                        Err(error) => last_error = Some(perr(error.to_string())),
+                        Err(error) => {
+                            last_error = Some(error.into_error(ID, "QR login poll request"))
+                        }
                     }
                 }
-                Err(error) => last_error = Some(perr(error.to_string())),
+                Err(error) => last_error = Some(error.into_error(ID, "QR login poll request")),
             }
         }
         Err(last_error.unwrap_or_else(|| perr("all QR login hosts failed")))

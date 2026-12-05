@@ -1,7 +1,10 @@
 //! Shared request retry/backoff policy for provider request loops.
 //!
-//! Compiled once for all providers; individual feature combinations may not
-//! use every helper, so dead-code linting is relaxed module-wide.
+//! Compiled once for all providers. The per-provider code tables below are
+//! each used only when that provider's feature is on, so a single-feature
+//! build would warn about the other three tables: dead-code linting is
+//! relaxed for that reason and no other (the engine's own helpers are used by
+//! every feature that compiles this module).
 #![allow(dead_code)]
 //!
 //! Both the NetEase and QQ Music providers drive HTTP request loops with the
@@ -72,12 +75,22 @@ pub const KUWO_CODES: ApiCodes = ApiCodes {
     throttled: None,
 };
 
+/// The statuses a resend can fix: 408 (the server gave up waiting for the
+/// request, so it was not processed), 429 and 5xx. One definition for the
+/// whole crate: the transport engine's [`classify_http`], its typed error
+/// bridge (`TransportError::into_error`) and the download engine's
+/// `DownloadError::is_retryable` all ask here, so no two of them can disagree
+/// about a status.
+pub fn is_transient_status(status: u16) -> bool {
+    status == 408 || status == 429 || (500..600).contains(&status)
+}
+
 /// HTTP-level classification, applied before the body is parsed.
 ///
 /// `attempt` is the zero-based loop index and `budget` the number of backoff
 /// entries, so the final iteration (`attempt == budget`) never retries.
 pub fn classify_http(status: u16, attempt: usize, budget: usize) -> StepOutcome {
-    if status == 429 || (500..600).contains(&status) {
+    if is_transient_status(status) {
         return if attempt < budget {
             StepOutcome::Retry
         } else {

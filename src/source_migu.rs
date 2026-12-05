@@ -123,10 +123,14 @@ impl MiguProvider {
         });
         Self { http, listen_http }
     }
-    /// Test seam: inject the two transport handles (mocks in unit tests).
-    /// The production constructor is [`MiguProvider::new`]. Test-only so
-    /// non-test builds see no dead constructor.
-    #[cfg(test)]
+    /// Build the provider on two host-supplied transports: `http` for the
+    /// API faces and `listen_http` for the listen endpoint. The listen
+    /// endpoint answers with a 302 that must stay readable, so build its
+    /// handle from a [`crate::ClientProfile`] with
+    /// `redirect_none: true`, as [`MiguProvider::new`] does.
+    ///
+    /// Either handle is a [`Http::from_profile`] client or any
+    /// [`Transport`](crate::transport::Transport) through [`Http::new`].
     pub fn with_transports(http: Http, listen_http: Http) -> Self {
         Self { http, listen_http }
     }
@@ -164,7 +168,7 @@ impl MiguProvider {
             .http
             .send_raw(&request, &RetryPolicy::standard())
             .await
-            .map_err(|e| perr(format!("{label}: {e}")))?;
+            .map_err(|e| e.into_error(ID, label))?;
         Ok(response.body)
     }
     async fn fetch_text(&self, url: &str, label: &str) -> Result<String> {
@@ -176,7 +180,7 @@ impl MiguProvider {
             .http
             .send_raw(&request, &RetryPolicy::standard())
             .await
-            .map_err(|e| perr(format!("{label}: {e}")))?;
+            .map_err(|e| e.into_error(ID, label))?;
         Ok(String::from_utf8_lossy(&response.body).into_owned())
     }
     /// GET plus JSON decode over the lyric header set (charts endpoints).
@@ -756,7 +760,7 @@ impl MiguProvider {
             .http
             .send_raw(&request, &RetryPolicy::standard())
             .await
-            .map_err(|e| perr(format!("search all: {e}")))?;
+            .map_err(|e| e.into_error(ID, "search all"))?;
         serde_json::from_slice(&response.body)
             .map_err(|e| perr(format!("search all parse failed: {e}")))
     }
@@ -778,7 +782,7 @@ impl MiguProvider {
             .http
             .send_raw(&request, &RetryPolicy::standard())
             .await
-            .map_err(|e| perr(format!("playlist detail: {e}")))?;
+            .map_err(|e| e.into_error(ID, "playlist detail"))?;
         let json: Value = serde_json::from_slice(&response.body)
             .map_err(|e| perr(format!("playlist detail parse failed: {e}")))?;
         parse_playlist_page(&json)
@@ -796,7 +800,7 @@ impl MiguProvider {
             .http
             .send_raw(&request, &RetryPolicy::standard())
             .await
-            .map_err(|e| perr(format!("album detail: {e}")))?;
+            .map_err(|e| e.into_error(ID, "album detail"))?;
         serde_json::from_slice(&response.body)
             .map_err(|e| perr(format!("album detail parse failed: {e}")))
     }
@@ -819,7 +823,7 @@ impl MiguProvider {
             .http
             .send_raw(&request, &RetryPolicy::standard())
             .await
-            .map_err(|e| perr(format!("song link info: {e}")))?;
+            .map_err(|e| e.into_error(ID, "song link info"))?;
         let json: Value = serde_json::from_slice(&response.body)
             .map_err(|e| perr(format!("song link info parse failed: {e}")))?;
         json["resource"]
@@ -1203,7 +1207,7 @@ impl PlaylistProvider for MiguProvider {
                 .http
                 .send_raw(&request, &RetryPolicy::standard())
                 .await
-                .map_err(|e| perr(format!("hot playlists: {e}")))?;
+                .map_err(|e| e.into_error(ID, "hot playlists"))?;
             let json: Value = serde_json::from_slice(&response.body)
                 .map_err(|e| perr(format!("hot playlists parse failed: {e}")))?;
             if json["code"].as_str() != Some("000000") {
@@ -1434,7 +1438,7 @@ impl TrackSearch for MiguProvider {
             .http
             .send_raw(&request, &RetryPolicy::standard())
             .await
-            .map_err(|e| perr(format!("search: {e}")))?;
+            .map_err(|e| e.into_error(ID, "search"))?;
         let json: Value =
             serde_json::from_slice(&response.body).map_err(|e| perr(format!("search: {e}")))?;
         parse_search_page(&json, page, limit)
@@ -1525,7 +1529,7 @@ impl StreamResolver for MiguProvider {
             Err(TransportError::Status(text)) => {
                 return Err(status_error_from_text("resource info", &text));
             }
-            Err(error) => return Err(perr(format!("resource info: {error}"))),
+            Err(error) => return Err(error.into_error(ID, "resource info")),
         };
         let json: Value = serde_json::from_slice(&response.body)
             .map_err(|e| perr(format!("resource info parse failed: {e}")))?;
@@ -1690,7 +1694,7 @@ impl MiguProvider {
             .http
             .send_raw(&request, &RetryPolicy::standard())
             .await
-            .map_err(|e| perr(format!("strategy request failed: {e}")))?;
+            .map_err(|e| e.into_error(ID, "strategy request failed"))?;
         let json = decrypt_strategy_response(&response.body)?;
         json["data"]["url"]
             .as_str()
@@ -1729,7 +1733,7 @@ impl MiguProvider {
             .listen_http
             .send_once(&request)
             .await
-            .map_err(|e| perr(format!("listen url request failed: {e}")))?;
+            .map_err(|e| e.into_error(ID, "listen url request failed"))?;
         // Byte-equivalent with today's `status().is_redirection()`
         // (http-1.x: `(300..400).contains(&code)`).
         if (300..400).contains(&response.status) {

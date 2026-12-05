@@ -58,10 +58,12 @@ impl JamendoProvider {
         }
     }
 
-    /// Test seam: inject a transport handle (a mock in unit tests). The
-    /// production constructor is [`JamendoProvider::new`]. Test-only so
-    /// non-test builds see no dead constructor.
-    #[cfg(test)]
+    /// Build the provider on a host-supplied transport: a
+    /// [`crate::ClientProfile`] with the host's proxy and
+    /// timeout budget through [`Http::from_profile`], or any
+    /// [`Transport`](crate::transport::Transport) through [`Http::new`].
+    /// [`JamendoProvider::new`] is the same construction on the provider's default
+    /// profile.
     pub fn with_transport(http: Http) -> Self {
         Self {
             http,
@@ -146,9 +148,9 @@ impl JamendoProvider {
             // classify_http Fatal text is "HTTP {status}", so this keeps
             // today's "api request: HTTP {status}" shape byte-exact.
             Err(TransportError::Status(message)) => {
-                return Err(perr(format!("api request: {message}")));
+                return Err(TransportError::Status(message).into_error(ID, "api request"));
             }
-            Err(error) => return Err(perr(format!("api request failed: {error}"))),
+            Err(error) => return Err(error.into_error(ID, "api request failed")),
         };
         response
             .json()

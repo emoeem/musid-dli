@@ -126,10 +126,12 @@ impl BilibiliProvider {
         }
     }
 
-    /// Test seam: inject a transport handle (a mock in unit tests). The
-    /// production constructor is [`BilibiliProvider::new`]. Test-only so
-    /// non-test builds see no dead constructor.
-    #[cfg(test)]
+    /// Build the provider on a host-supplied transport: a
+    /// [`crate::ClientProfile`] with the host's proxy and
+    /// timeout budget through [`Http::from_profile`], or any
+    /// [`Transport`](crate::transport::Transport) through [`Http::new`].
+    /// [`BilibiliProvider::new`] is the same construction on the provider's default
+    /// profile.
     pub fn with_transport(http: Http) -> Self {
         Self {
             http,
@@ -248,7 +250,7 @@ impl BilibiliProvider {
             .await
             .map_err(|error| {
                 tracing::debug!("Bili {label} failed: {error}");
-                perr(format!("{label}: {error}"))
+                error.into_error(ID, label)
             })?;
         let value: Value =
             serde_json::from_slice(&response.body).map_err(|e| perr(format!("{label}: {e}")))?;
@@ -1005,7 +1007,7 @@ impl BilibiliProvider {
             .http
             .send_once(&request)
             .await
-            .map_err(|e| perr(format!("short link expansion failed: {e}")))?;
+            .map_err(|e| e.into_error(ID, "short link expansion failed"))?;
         let final_url = response.url.as_deref().unwrap_or_default();
         parse_video_reference(final_url)
             .map(Some)
@@ -1172,7 +1174,7 @@ impl QrAuthenticationProvider for BilibiliProvider {
             .http
             .send_once(&request)
             .await
-            .map_err(|e| perr(format!("QR poll request failed: {e}")))?;
+            .map_err(|e| e.into_error(ID, "QR poll request failed"))?;
         // Success cookies arrive in the Set-Cookie headers of this response.
         // `all("set-cookie")` already drops wire values that were not valid
         // UTF-8, matching the previous `HeaderValue::to_str().ok()` skip
@@ -2713,10 +2715,14 @@ mod tests {
         ))]));
         let provider = BilibiliProvider::with_transport(Http::from_shared_mock(mock.clone()));
         let error = provider.poll_qr_login("key-1").await.unwrap_err();
+        // A connection failure keeps its label and is classified as a
+        // network error, so the host knows a resend can help.
         assert_eq!(
             error.to_string(),
-            "provider bilibili failed: QR poll request failed: connection reset"
+            "network error: QR poll request failed: connection reset"
         );
+        assert_eq!(error.category(), crate::ErrorCategory::Network);
+        assert!(error.is_retryable());
         let mock = Arc::new(MockTransport::script([Ok(mock_json(200, "not json"))]));
         let provider = BilibiliProvider::with_transport(Http::from_shared_mock(mock.clone()));
         let error = provider.poll_qr_login("key-1").await.unwrap_err();
@@ -2764,7 +2770,7 @@ mod tests {
             header_of(&recorded[0], "cookie").is_none(),
             "the expansion attaches no session cookies today"
         );
-        // Transport failure keeps today's error label.
+        // Transport failure keeps its label and is classified as a network error.
         let mock = Arc::new(MockTransport::script([Err(TransportError::Transport(
             "dns failure".into(),
         ))]));
@@ -2775,8 +2781,9 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             error.to_string(),
-            "provider bilibili failed: short link expansion failed: dns failure"
+            "network error: short link expansion failed: dns failure"
         );
+        assert_eq!(error.category(), crate::ErrorCategory::Network);
     }
 
     // --- provider-error-auth-bilibili slice (AUTH_REGISTRY_DESIGN.md §8

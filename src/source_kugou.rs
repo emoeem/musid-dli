@@ -81,10 +81,12 @@ impl KugouProvider {
         }
     }
 
-    /// Test seam: inject a transport handle (a mock in unit tests). The
-    /// production constructor is [`KugouProvider::new`]. Test-only so
-    /// non-test builds see no dead constructor.
-    #[cfg(test)]
+    /// Build the provider on a host-supplied transport: a
+    /// [`crate::ClientProfile`] with the host's proxy and
+    /// timeout budget through [`Http::from_profile`], or any
+    /// [`Transport`](crate::transport::Transport) through [`Http::new`].
+    /// [`KugouProvider::new`] is the same construction on the provider's default
+    /// profile.
     pub fn with_transport(http: Http) -> Self {
         Self {
             http,
@@ -230,7 +232,7 @@ impl KugouProvider {
             }
             Err(error) => {
                 tracing::debug!("Kugou {label} failed: {error}");
-                Err(perr(format!("{label}: {error}")))
+                Err(error.into_error(ID, label))
             }
         }
     }
@@ -803,9 +805,9 @@ impl KugouProvider {
             // carried different prefixes, so the variants are mapped
             // separately instead of via one `{error}` format.
             Err(TransportError::Status(message)) => {
-                return Err(perr(format!("v3 gateway: {message}")));
+                return Err(TransportError::Status(message).into_error(ID, "v3 gateway"));
             }
-            Err(error) => return Err(perr(format!("v3 gateway request failed: {error}"))),
+            Err(error) => return Err(error.into_error(ID, "v3 gateway request failed")),
         };
         // The body was buffered by the transport, so today's separate
         // read-then-parse chain collapses into one decode step.
@@ -929,7 +931,7 @@ impl KugouProvider {
             .http
             .send_once(&request)
             .await
-            .map_err(|e| perr(format!("stream url request failed: {e}")))?;
+            .map_err(|e| e.into_error(ID, "stream url request failed"))?;
         if !response.is_success() {
             return Err(perr(format!(
                 "stream url request failed: HTTP {}",
@@ -1625,7 +1627,7 @@ impl KugouProvider {
             .http
             .send_once(&request)
             .await
-            .map_err(|e| perr(format!("QR login request failed: {e}")))?;
+            .map_err(|e| e.into_error(ID, "QR login request failed"))?;
         response
             .json()
             .map_err(|e| perr(format!("QR login response parse failed: {e}")))
@@ -1699,7 +1701,7 @@ impl PlaylistProvider for KugouProvider {
             .http
             .send_once(&request)
             .await
-            .map_err(|e| perr(format!("playlist categories: {e}")))?;
+            .map_err(|e| e.into_error(ID, "playlist categories"))?;
         if !response.is_success() {
             return Err(perr(format!(
                 "playlist categories: HTTP {}",
@@ -1734,7 +1736,7 @@ impl PlaylistProvider for KugouProvider {
                 .http
                 .send_once(&request)
                 .await
-                .map_err(|e| perr(format!("hot playlists: {e}")))?
+                .map_err(|e| e.into_error(ID, "hot playlists"))?
                 .json()
                 .map_err(|e| perr(format!("hot playlists parse failed: {e}")))?;
             if value["status"].as_i64() != Some(1) {
@@ -1766,7 +1768,7 @@ impl PlaylistProvider for KugouProvider {
             .http
             .send_once(&request)
             .await
-            .map_err(|e| perr(format!("category playlists: {e}")))?
+            .map_err(|e| e.into_error(ID, "category playlists"))?
             .json()
             .map_err(|e| perr(format!("category playlists parse failed: {e}")))?;
         if value["status"].as_i64() != Some(1) || value["errcode"].as_i64().unwrap_or_default() != 0
@@ -1801,7 +1803,7 @@ impl PlaylistProvider for KugouProvider {
             .http
             .send_once(&request)
             .await
-            .map_err(|e| perr(format!("playlist search: {e}")))?;
+            .map_err(|e| e.into_error(ID, "playlist search"))?;
         if !response.is_success() {
             return Err(perr(format!("playlist search: HTTP {}", response.status)));
         }
@@ -1849,7 +1851,7 @@ impl PlaylistProvider for KugouProvider {
             .http
             .send_once(&request)
             .await
-            .map_err(|e| perr(format!("user playlists: {e}")))?;
+            .map_err(|e| e.into_error(ID, "user playlists"))?;
         if !response.is_success() {
             return Err(perr(format!("user playlists: HTTP {}", response.status)));
         }
@@ -1887,7 +1889,7 @@ impl KugouProvider {
             .http
             .send_once(&request)
             .await
-            .map_err(|e| perr(format!("playlist detail: {e}")))?;
+            .map_err(|e| e.into_error(ID, "playlist detail"))?;
         if !response.is_success() {
             return Err(perr(format!("playlist detail: HTTP {}", response.status)));
         }
@@ -2957,10 +2959,13 @@ mod tests {
             .v3_url("HASH", "tok", "42", "mid1")
             .await
             .unwrap_err();
+        // The 503 is terminal for the engine, and for the host it says the
+        // provider is unavailable rather than naming an unclassified failure.
         assert_eq!(
             error.to_string(),
-            "provider kugou failed: v3 gateway: HTTP 503"
+            "provider unavailable: v3 gateway: HTTP 503"
         );
+        assert_eq!(error.category(), crate::ErrorCategory::Unavailable);
         let recorded = mock.recorded();
         assert_eq!(
             recorded.len(),

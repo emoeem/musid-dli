@@ -61,10 +61,12 @@ impl FivesingProvider {
             sessions: SessionStore::default(),
         }
     }
-    /// Test seam: inject a transport handle (a mock in unit tests). The
-    /// production constructor is [`FivesingProvider::new`]. Test-only so
-    /// non-test builds see no dead constructor.
-    #[cfg(test)]
+    /// Build the provider on a host-supplied transport: a
+    /// [`crate::ClientProfile`] with the host's proxy and
+    /// timeout budget through [`Http::from_profile`], or any
+    /// [`Transport`](crate::transport::Transport) through [`Http::new`].
+    /// [`FivesingProvider::new`] is the same construction on the provider's default
+    /// profile.
     pub fn with_transport(http: Http) -> Self {
         Self {
             http,
@@ -134,7 +136,7 @@ impl FivesingProvider {
             Err(TransportError::Status(message)) => {
                 return Err(perr(format!("{label}: {message}")));
             }
-            Err(error) => return Err(perr(format!("{label}: {error}"))),
+            Err(error) => return Err(error.into_error(ID, label)),
         };
         response
             .json()

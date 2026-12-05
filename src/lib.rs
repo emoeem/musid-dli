@@ -4,6 +4,12 @@
 //! request headers are returned to the host application (VoiceFox currently
 //! delegates playback to libmpv through lx-player).
 
+// The README is the crate's front page, and its quick start names a
+// provider that only exists under that provider's feature, so the README
+// rides along exactly when the block can compile. `cargo test --all-features`
+// (CI) then runs the quick start as a doctest.
+#![cfg_attr(feature = "source-netease", doc = include_str!("../README.md"))]
+
 pub mod cache;
 pub mod error;
 pub mod formats;

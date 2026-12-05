@@ -51,13 +51,32 @@ docs for the composition sketch.
 
 ## NetEase provider quick start
 
-```rust,no_run
-use musid_dli::{source_netease::NeteaseProvider, ProviderRegistry};
+Every `source-*` provider sits behind its own feature, and the defaults carry none of them, so name the one you use:
 
+```toml
+[dependencies]
+musid-dli = { version = "0.2", features = ["source-netease"] }
+```
+
+```rust,no_run
+use musid_dli::{ProviderRegistry, SearchQuery, TrackSearch, source_netease::NeteaseProvider};
+
+# async fn run() -> Result<(), Box<dyn std::error::Error>> {
 let provider = NeteaseProvider::new();
 let mut registry = ProviderRegistry::new();
 provider.register(&mut registry);
+
+// Typed results: no HTTP, retry or signing code on the host side.
+let page = provider.search(&SearchQuery::new("晴天")).await?;
+for track in page.items.iter().take(5) {
+    println!("{} - {}", track.id.provider, track.title);
+}
+# let _ = &registry;
+# Ok(())
+# }
 ```
+
+The block above is a doctest: `cargo test --features source-netease` compiles it.
 
 Run a live, read-only connectivity smoke test per module with `cargo run --features source-netease --example netease_smoke [MODULE...]`. Modules: `search track stream lyrics playlist chart album artist link auth user` (default: `search track stream lyrics`). The smoke test never downloads or plays audio; `auth` only generates a QR key and polls the status once, and `user` skips gracefully when no session cookie is configured. QQ Music has the equivalent `qqmusic_smoke` (`search track stream lyrics playlist chart album link auth wechat user`) behind `source-qqmusic`; anonymous runs are refused playable stream URLs by QQ itself (module code 10006), and `auth`/`wechat` render the QR images as data URLs then poll once. Kugou has `kugou_smoke` (`search lyrics playlist chart artist stream auth user`) behind `source-kugou`; the stream module reports SKIPPED for anonymous sessions because Kugou serves no URLs without login. Kuwo has `kuwo_smoke` (`search lyrics stream playlist link cover`) behind `source-kuwo`; the stream module requests lossless (web-signed playUrl first, mobile fallback) and walks the first search hits because paid tracks resolve to rejected placeholders. Migu has `migu_smoke` (`search lyrics stream playlist chart album`) behind `source-migu`; anonymously only PQ (128k) is served and the resolved quality reflects that. Jamendo and Apple Music each have their own smoke (`jamendo_smoke`, `apple_smoke` with modules `search stream lyrics album playlist link`); 5sing has `fivesing_smoke` (`search stream lyrics playlist link`); Qianqian has `qianqian_smoke` (`search stream lyrics playlist album link`, plus the optional `playlist_search` module that records the platform's live refusal) behind `source-qianqian`; the stream module walks the search hits because VIP tracks resolve to NotFound anonymously.
 

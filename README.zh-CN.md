@@ -66,13 +66,32 @@ musid-dli 不是音频播放器或解码器——它向宿主应用返回流元�
 
 ## 快速开始（NetEase）
 
-```rust,no_run
-use musid_dli::{source_netease::NeteaseProvider, ProviderRegistry};
+每个 `source-*` 音源都在自己的 feature 后面，默认特性一个都不带，先把你用的那个写上：
 
+```toml
+[dependencies]
+musid-dli = { version = "0.2", features = ["source-netease"] }
+```
+
+```rust,no_run
+use musid_dli::{ProviderRegistry, SearchQuery, TrackSearch, source_netease::NeteaseProvider};
+
+# async fn run() -> Result<(), Box<dyn std::error::Error>> {
 let provider = NeteaseProvider::new();
 let mut registry = ProviderRegistry::new();
 provider.register(&mut registry);
+
+// 直接拿到类型化结果：宿主侧不写 HTTP、重试和签名代码。
+let page = provider.search(&SearchQuery::new("晴天")).await?;
+for track in page.items.iter().take(5) {
+    println!("{} - {}", track.id.provider, track.title);
+}
+# let _ = &registry;
+# Ok(())
+# }
 ```
+
+这段代码是文档测试：`cargo test --features source-netease` 会编译它。
 
 各模块提供只读连通性冒烟测试：`cargo run --features source-netease --example netease_smoke [MODULE...]`。模块：`search track stream lyrics playlist chart album artist link auth user`（默认 `search track stream lyrics`）。冒烟测试不下载、不播放音频；`auth` 只生成二维码 key 并轮询一次状态，`user` 在无会话 Cookie 时礼貌跳过。QQ 音乐有等价的 `qqmusic_smoke`（匿名时 QQ 自身拒绝可播流地址，模块码 10006）；酷狗 `kugou_smoke`（匿名流模块报 SKIPPED——酷狗无登录不供 URL）；酷我 `kuwo_smoke`、咪咕 `migu_smoke`、Jamendo/Apple/5sing/千千/JOOX 各有专属冒烟示例，行为细节见英文 README。
 

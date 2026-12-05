@@ -130,10 +130,12 @@ impl KuwoProvider {
             sessions: SessionStore::default(),
         }
     }
-    /// Test seam: inject a transport handle (a mock in unit tests). The
-    /// production constructor is [`KuwoProvider::new`]. Test-only so
-    /// non-test builds see no dead constructor.
-    #[cfg(test)]
+    /// Build the provider on a host-supplied transport: a
+    /// [`crate::ClientProfile`] with the host's proxy and
+    /// timeout budget through [`Http::from_profile`], or any
+    /// [`Transport`](crate::transport::Transport) through [`Http::new`].
+    /// [`KuwoProvider::new`] is the same construction on the provider's default
+    /// profile.
     pub fn with_transport(http: Http) -> Self {
         Self {
             http,
@@ -210,7 +212,7 @@ impl KuwoProvider {
             Ok(response) => Ok(response),
             Err(error) => {
                 tracing::debug!("Kuwo {label} failed: {error}");
-                Err(perr(format!("{label}: {error}")))
+                Err(error.into_error(ID, label))
             }
         }
     }
@@ -245,7 +247,7 @@ impl KuwoProvider {
             }
             Err(error) => {
                 tracing::debug!("Kuwo {label} failed: {error}");
-                Err(perr(format!("{label}: {error}")))
+                Err(error.into_error(ID, label))
             }
         }
     }
@@ -854,7 +856,7 @@ impl KuwoProvider {
             .http
             .send_once(&request)
             .await
-            .map_err(|e| perr(format!("{label}: {e}")))?;
+            .map_err(|e| e.into_error(ID, label))?;
         let body = response.text();
         if is_illegal_session(&body) {
             self.invalidate_web_token();

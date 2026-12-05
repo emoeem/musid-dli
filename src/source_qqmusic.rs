@@ -128,11 +128,14 @@ impl QqMusicProvider {
         }
     }
 
-    /// Test seam: inject both transport handles (mocks in unit tests). The
-    /// production constructor is [`QqMusicProvider::new`], whose two profiles
-    /// carry the redirect policies. Test-only so non-test builds see no dead
-    /// constructor.
-    #[cfg(test)]
+    /// Build the provider on two host-supplied transports: `http` for the
+    /// API faces and `login_http` for the redirect-walking login client.
+    /// Build `login_http` from a [`crate::ClientProfile`]
+    /// with `redirect_none: true`, as [`QqMusicProvider::new`] does, so each
+    /// 302 hop stays readable.
+    ///
+    /// Either handle is a [`Http::from_profile`] client or any
+    /// [`Transport`](crate::transport::Transport) through [`Http::new`].
     pub fn with_transports(http: Http, login_http: Http) -> Self {
         Self {
             http,
@@ -249,7 +252,7 @@ impl QqMusicProvider {
             Ok(response) => Ok(response),
             Err(error) => {
                 tracing::debug!("QQ {label} failed: {error}");
-                Err(perr(format!("{label}: {error}")))
+                Err(error.into_error(ID, label))
             }
         }
     }
@@ -340,7 +343,7 @@ impl QqMusicProvider {
             Err(TransportError::Api(text)) => Err(api_code_error(label, &text)),
             Err(error) => {
                 tracing::debug!("QQ {label} failed: {error}");
-                Err(perr(format!("{label}: {error}")))
+                Err(error.into_error(ID, label))
             }
         }
     }
@@ -1044,7 +1047,7 @@ impl QqMusicProvider {
             // The body is buffered by the transport, so today's separate
             // "page read failed" text is unreachable (§5.5 row 4): a mid-body
             // reset surfaces as a send error.
-            .map_err(|e| perr(format!("WeChat QR page request failed: {e}")))?;
+            .map_err(|e| e.into_error(ID, "WeChat QR page request failed"))?;
         let html = response.text().into_owned();
         let uuid =
             extract_wx_uuid(&html).ok_or_else(|| perr("WeChat QR page did not contain a uuid"))?;
@@ -1056,7 +1059,7 @@ impl QqMusicProvider {
                     .header("referer", "https://y.qq.com/"),
             )
             .await
-            .map_err(|e| perr(format!("WeChat QR image request failed: {e}")))?
+            .map_err(|e| e.into_error(ID, "WeChat QR image request failed"))?
             .body;
         if jpeg.is_empty() {
             return Err(perr("WeChat QR image is empty"));
@@ -1103,7 +1106,7 @@ impl QqMusicProvider {
                     .header("referer", "https://y.qq.com/"),
             )
             .await
-            .map_err(|e| perr(format!("WeChat poll request failed: {e}")))?;
+            .map_err(|e| e.into_error(ID, "WeChat poll request failed"))?;
         let body = response.text().into_owned();
         let Some((errcode, wx_code)) = parse_wx_poll(&body) else {
             let excerpt: String = body.trim().chars().take(80).collect();
@@ -1244,7 +1247,7 @@ impl QqMusicProvider {
                         }
                     }
                 }
-                Err(error) => last_error = Some(perr(format!("{api}: {error}"))),
+                Err(error) => last_error = Some(error.into_error(ID, api)),
             }
         }
         Err(last_error.unwrap_or_else(|| perr("WeChat credential exchange failed")))
@@ -1835,7 +1838,7 @@ impl QrAuthenticationProvider for QqMusicProvider {
             .login_http
             .send_once(&request)
             .await
-            .map_err(|e| perr(format!("QR image request failed: {e}")))?;
+            .map_err(|e| e.into_error(ID, "QR image request failed"))?;
         collect_cookies(&response.all("set-cookie"), &mut cookies);
         // The body was buffered by the transport, so today's separate
         // "QR image download failed" text is unreachable (§5.5 row 4): a
@@ -1892,7 +1895,7 @@ impl QrAuthenticationProvider for QqMusicProvider {
             .login_http
             .send_once(&request)
             .await
-            .map_err(|e| perr(format!("QR poll request failed: {e}")))?;
+            .map_err(|e| e.into_error(ID, "QR poll request failed"))?;
         let body = response.text().into_owned();
         let (code, redirect_url, message, nickname) =
             parse_ptui_cb(&body).ok_or_else(|| perr("QR login status parse failed"))?;
