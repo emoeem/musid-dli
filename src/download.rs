@@ -13,6 +13,12 @@
 //! signed query parameters), and in strict chunk mode at most `concurrency`
 //! pieces are in flight however many pieces the plan holds.
 //!
+//! The MD5 gate hashes each download once. A single connection is hashed as
+//! it is written, so the finished file is not read again; a download whose
+//! pieces were written concurrently is read once more for the hash, on the
+//! blocking pool. The comparison is made in one place, before the staging
+//! file is renamed.
+//!
 //! Scope boundary (2026-11-18, see docs/IMPLEMENTATION_STATUS.md): this is the
 //! library-level engine core only. Download task orchestration, the task
 //! records database, the task UI, WebDAV upload and the filename template
@@ -102,7 +108,7 @@ pub struct DownloadRequest {
 ///   the endpoint URLs still reach the candidate list via
 ///   [`StreamInfo::ordered_fallback_urls`].
 /// * a declared non-MD5 `checksum_algorithm` drops the checksum instead of
-///   reinterpreting it as MD5 (`verify_md5_sync` verifies MD5 only).
+///   reinterpreting it as MD5 (the engine verifies MD5 only).
 pub fn download_request_from_stream(stream: &StreamInfo, dest: PathBuf) -> DownloadRequest {
     DownloadRequest {
         url: stream.url.clone(),
@@ -406,6 +412,11 @@ pub struct DownloadEngine {
     /// mid-body.
     request_timeout: Duration,
     options: DownloadOptions,
+    /// Test-only: how many finished files this engine read to hash them, so
+    /// a test can tell a single connection's streamed hash from a second
+    /// read of the file.
+    #[cfg(test)]
+    file_hashes: std::sync::atomic::AtomicU32,
 }
 
 impl DownloadEngine {
@@ -426,6 +437,8 @@ impl DownloadEngine {
             client: builder.build().unwrap_or_default(),
             request_timeout,
             options,
+            #[cfg(test)]
+            file_hashes: std::sync::atomic::AtomicU32::new(0),
         }
     }
 
@@ -486,6 +499,10 @@ impl DownloadEngine {
         let part_path = staging_path(&req.dest);
         let candidates = candidate_download_urls(&req.url, &req.candidate_urls);
         let mut last_error = DownloadError::Other("no usable download url".to_string());
+        // The handle counts this download from zero, whatever an earlier
+        // download left in it: a caller may well hand the same handle to a
+        // second attempt.
+        progress.reset();
         for (index, url) in candidates.iter().enumerate() {
             if index > 0 {
                 tracing::debug!(
@@ -520,21 +537,34 @@ impl DownloadEngine {
             };
 
             match outcome {
-                Ok(written) => {
+                Ok(transfer) => {
                     if self.options.verify_size
                         && let Some(expected) = req.expected_size
-                        && let Err(error) = verify_size(expected, written, req.size_is_advisory)
+                        && let Err(error) =
+                            verify_size(expected, transfer.written, req.size_is_advisory)
                     {
                         let _ = tokio::fs::remove_file(&part_path).await;
                         last_error = error;
                         continue;
                     }
-                    if let Some(expected_md5) = &req.md5
-                        && let Err(error) = verify_md5(&part_path, expected_md5).await
-                    {
-                        let _ = tokio::fs::remove_file(&part_path).await;
-                        last_error = error;
-                        continue;
+                    // The one comparison every path goes through. A transfer
+                    // hands back the digest of what it wrote and is never
+                    // asked to hash the file again here.
+                    if let Some(expected) = expected_md5(req) {
+                        let verdict = match transfer.md5.as_deref() {
+                            Some(actual) => check_md5(actual, expected),
+                            // Every path hashes when the request names an
+                            // MD5. One that hands back none is a defect of
+                            // this module, and the candidate is not trusted.
+                            None => Err(DownloadError::Other(
+                                "the transfer reported no MD5".to_string(),
+                            )),
+                        };
+                        if let Err(error) = verdict {
+                            let _ = tokio::fs::remove_file(&part_path).await;
+                            last_error = error;
+                            continue;
+                        }
                     }
                     tokio::fs::rename(&part_path, &req.dest)
                         .await
@@ -542,7 +572,7 @@ impl DownloadEngine {
                             let _ = std::fs::remove_file(&part_path);
                             DownloadError::Io(error.to_string())
                         })?;
-                    return Ok(written);
+                    return Ok(transfer.written);
                 }
                 Err(error) => {
                     let _ = tokio::fs::remove_file(&part_path).await;
@@ -561,7 +591,7 @@ impl DownloadEngine {
         total: Option<u64>,
         dest: &Path,
         progress: &Arc<DownloadProgress>,
-    ) -> Result<u64, DownloadError> {
+    ) -> Result<FinishedTransfer, DownloadError> {
         let multipart_ready = self.options.multipart
             && probe.ranges
             && total.is_some_and(|total| total >= self.options.multipart_min_size);
@@ -570,7 +600,7 @@ impl DownloadEngine {
                 .download_multipart(req, url, total.unwrap_or_default(), dest, progress)
                 .await
             {
-                Ok(written) => return Ok(written),
+                Ok(transfer) => return Ok(transfer),
                 Err(error) if error.is_retryable() => {
                     tracing::debug!(
                         "multipart download failed for {}, falling back to single connection: {}",
@@ -637,7 +667,7 @@ impl DownloadEngine {
         url: &str,
         dest: &Path,
         progress: &Arc<DownloadProgress>,
-    ) -> Result<u64, DownloadError> {
+    ) -> Result<FinishedTransfer, DownloadError> {
         let attempts = self.options.max_retries.max(1);
         let mut last_error = DownloadError::Other("download failed".to_string());
         for attempt in 0..attempts {
@@ -646,7 +676,7 @@ impl DownloadEngine {
             }
             progress.check_cancelled()?;
             match self.single_attempt(req, url, dest, progress).await {
-                Ok(written) => return Ok(written),
+                Ok(transfer) => return Ok(transfer),
                 Err(error) if error.is_retryable() && attempt + 1 < attempts => {
                     tracing::debug!(
                         "download attempt {} for {} failed: {}",
@@ -670,7 +700,7 @@ impl DownloadEngine {
         url: &str,
         dest: &Path,
         progress: &Arc<DownloadProgress>,
-    ) -> Result<u64, DownloadError> {
+    ) -> Result<FinishedTransfer, DownloadError> {
         // Waiting for the response headers is bounded by request_timeout; the
         // body itself has no total timeout (large slow downloads are
         // unpredictable) and uses per-chunk stall detection instead.
@@ -694,6 +724,9 @@ impl DownloadEngine {
         let mut file = tokio::fs::File::create(dest)
             .await
             .map_err(|error| DownloadError::Io(error.to_string()))?;
+        // The digest is taken over the bytes as they are written, so the
+        // finished file is not read a second time for it.
+        let mut hasher = expected_md5(req).map(|_| Md5::new());
         let mut written: u64 = 0;
         loop {
             progress.check_cancelled()?;
@@ -710,6 +743,9 @@ impl DownloadEngine {
             file.write_all(&chunk)
                 .await
                 .map_err(|error| DownloadError::Io(error.to_string()))?;
+            if let Some(hasher) = hasher.as_mut() {
+                hasher.update(&chunk);
+            }
             written += chunk.len() as u64;
             progress.add(chunk.len() as u64);
         }
@@ -723,10 +759,10 @@ impl DownloadEngine {
         {
             verify_size(declared, written, req.size_is_advisory)?;
         }
-        if let Some(expected_md5) = &req.md5 {
-            verify_md5(dest, expected_md5).await?;
-        }
-        Ok(written)
+        Ok(FinishedTransfer {
+            written,
+            md5: hasher.map(|hasher| format!("{:x}", hasher.finalize())),
+        })
     }
 
     async fn download_multipart(
@@ -736,7 +772,7 @@ impl DownloadEngine {
         total: u64,
         dest: &Path,
         progress: &Arc<DownloadProgress>,
-    ) -> Result<u64, DownloadError> {
+    ) -> Result<FinishedTransfer, DownloadError> {
         let parts = plan_ranges(total, self.options.concurrency);
         if parts.len() <= 1 {
             return self.download_single(req, url, dest, progress).await;
@@ -756,7 +792,7 @@ impl DownloadEngine {
         total: u64,
         dest: &Path,
         progress: &Arc<DownloadProgress>,
-    ) -> Result<u64, DownloadError> {
+    ) -> Result<FinishedTransfer, DownloadError> {
         let parts = plan_bounded_ranges(total, self.options.concurrency, req.max_chunk_size);
         if parts.is_empty() {
             return Err(DownloadError::Other(
@@ -768,7 +804,7 @@ impl DownloadEngine {
     }
 
     /// Download the given ranges concurrently into one file, then verify the
-    /// total length and MD5.
+    /// total length and hash the file.
     async fn download_ranges(
         &self,
         req: &DownloadRequest,
@@ -777,7 +813,7 @@ impl DownloadEngine {
         total: u64,
         dest: &Path,
         progress: &Arc<DownloadProgress>,
-    ) -> Result<u64, DownloadError> {
+    ) -> Result<FinishedTransfer, DownloadError> {
         let file = std::fs::OpenOptions::new()
             .create(true)
             .write(true)
@@ -794,6 +830,11 @@ impl DownloadEngine {
         // at once is how a CDN answers 403 for all of them. The cap of 16 is
         // the one both range planners apply to the worker count.
         let in_flight = self.options.concurrency.clamp(1, 16);
+        // Every piece reports success only after writing exactly its own
+        // length, so the byte count is the plan's. It is not read off the
+        // progress handle, whose running total also holds whatever a caller
+        // left there before this download.
+        let planned: u64 = parts.iter().map(|(start, end)| end - start + 1).sum();
         let mut pending: VecDeque<(u64, u64)> = parts.into_iter().collect();
         let mut tasks = tokio::task::JoinSet::new();
         let mut first_error: Option<DownloadError> = None;
@@ -833,17 +874,37 @@ impl DownloadEngine {
         }
         drop(file);
 
-        let written = progress.snapshot().downloaded;
-        if self.options.verify_size && written != total {
+        if self.options.verify_size && planned != total {
             return Err(DownloadError::Integrity(format!(
-                "merged piece size mismatch: got {written} bytes, expected {total} bytes"
+                "merged piece size mismatch: got {planned} bytes, expected {total} bytes"
             )));
         }
-        if let Some(expected_md5) = &req.md5 {
-            verify_md5(dest, expected_md5).await?;
-        }
-        Ok(written)
+        // The pieces wrote out of order, so the digest can only come from
+        // the finished file: one read, off the async worker.
+        let md5 = match expected_md5(req) {
+            Some(_) => Some(self.hash_file(dest).await?),
+            None => None,
+        };
+        Ok(FinishedTransfer {
+            written: planned,
+            md5,
+        })
     }
+}
+
+/// What a finished transfer reports to [`DownloadEngine::download`]: the
+/// bytes it wrote into the staging file and, when the request names an MD5,
+/// the digest of exactly those bytes. A single connection hashes every chunk
+/// as it is written and never reads the file again. Concurrent pieces write
+/// out of order, so that path reads the finished file once.
+struct FinishedTransfer {
+    written: u64,
+    md5: Option<String>,
+}
+
+/// The MD5 a request expects. An empty string names none.
+fn expected_md5(req: &DownloadRequest) -> Option<&str> {
+    req.md5.as_deref().filter(|md5| !md5.is_empty())
 }
 
 /// One piece: independent request and retry budget, written at its byte offset
@@ -1017,12 +1078,22 @@ fn verify_size(expected: u64, actual: u64, advisory: bool) -> Result<(), Downloa
     }
 }
 
-/// Hash the file with MD5 and compare against the expected value; an empty
-/// expectation skips the check.
-fn verify_md5_sync(path: &Path, expected: &str) -> Result<(), DownloadError> {
-    if expected.is_empty() {
-        return Ok(());
+/// Compare the digest taken over the written bytes with the expected one,
+/// without regard to letter case.
+fn check_md5(actual: &str, expected: &str) -> Result<(), DownloadError> {
+    if actual == expected.to_ascii_lowercase() {
+        Ok(())
+    } else {
+        Err(DownloadError::Integrity(format!(
+            "MD5 mismatch: got {actual}, expected {expected}"
+        )))
     }
+}
+
+/// The MD5 of a file on disk, as lowercase hex. Only a transfer whose pieces
+/// were written concurrently needs it: those bytes never passed through one
+/// place in order.
+fn md5_of_file(path: &Path) -> Result<String, DownloadError> {
     let mut file =
         std::fs::File::open(path).map_err(|error| DownloadError::Io(error.to_string()))?;
     let mut hasher = Md5::new();
@@ -1037,20 +1108,20 @@ fn verify_md5_sync(path: &Path, expected: &str) -> Result<(), DownloadError> {
         }
         hasher.update(&buf[..n]);
     }
-    let actual = format!("{:x}", hasher.finalize());
-    if actual == expected.to_ascii_lowercase() {
-        Ok(())
-    } else {
-        Err(DownloadError::Integrity(format!(
-            "MD5 mismatch: got {actual}, expected {expected}"
-        )))
-    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
-async fn verify_md5(path: &Path, expected: &str) -> Result<(), DownloadError> {
-    // The hash runs on the blocking pool-sized file inline; downloads are
-    // already async boundaries and the files are bounded by the source size.
-    verify_md5_sync(path, expected)
+impl DownloadEngine {
+    /// [`md5_of_file`] on the blocking pool: reading a large file inline
+    /// would hold an async worker for its whole length.
+    async fn hash_file(&self, path: &Path) -> Result<String, DownloadError> {
+        #[cfg(test)]
+        self.file_hashes.fetch_add(1, Ordering::Relaxed);
+        let path = path.to_path_buf();
+        tokio::task::spawn_blocking(move || md5_of_file(&path))
+            .await
+            .map_err(|error| DownloadError::Other(error.to_string()))?
+    }
 }
 
 /// Split the total length into contiguous ranges for the worker count; the
@@ -2715,6 +2786,115 @@ mod http_tests {
         good_req.md5 = Some(good);
         engine().download(&good_req, &progress).await.unwrap();
         assert!(dir.join("good.mp3").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The MD5 gate hashes a download once. A single connection's digest
+    /// comes from the stream itself, so the engine never reads the finished
+    /// file again; a multipart download, whose pieces were written out of
+    /// order, reads it exactly once; a request that names no MD5 reads it
+    /// never.
+    #[tokio::test]
+    async fn the_md5_gate_reads_the_finished_file_once_at_most() {
+        use md5::Digest as _;
+        let audio = sample_audio(3 * 1024 * 1024 + 7);
+        let good = format!("{:x}", md5::Md5::new_with_prefix(&audio).finalize());
+        let Some(server) = spawn_test_server(audio.clone(), RangeMode::Supported).await else {
+            return;
+        };
+        let dir = temp_dir("md5-reads").await;
+        let progress = DownloadProgress::new();
+
+        // Multipart: 3 MiB on three workers. The pieces were written out of
+        // order, so the file is read once for the digest.
+        let multipart = engine();
+        let mut req = request(&server.audio_url, &dir.join("multipart.mp3"));
+        req.md5 = Some(good.clone());
+        multipart.download(&req, &progress).await.unwrap();
+        assert_eq!(
+            multipart.file_hashes.load(Ordering::SeqCst),
+            1,
+            "a multipart download reads the finished file once"
+        );
+        assert_eq!(std::fs::read(dir.join("multipart.mp3")).unwrap(), audio);
+
+        // No MD5 named: nothing is hashed and nothing is read.
+        let plain = engine();
+        plain
+            .download(
+                &request(&server.audio_url, &dir.join("plain.mp3")),
+                &progress,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            plain.file_hashes.load(Ordering::SeqCst),
+            0,
+            "a request that names no MD5 reads nothing"
+        );
+
+        // A single connection is hashed as it is written, and its digest is
+        // the one the gate compares.
+        let single = DownloadEngine::new(
+            "",
+            5,
+            DownloadOptions {
+                concurrency: 4,
+                multipart: false,
+                multipart_min_size: 1024,
+                max_retries: 2,
+                verify_size: true,
+            },
+        );
+        let mut req = request(&server.audio_url, &dir.join("single.mp3"));
+        req.md5 = Some(good);
+        single.download(&req, &progress).await.unwrap();
+        assert_eq!(
+            single.file_hashes.load(Ordering::SeqCst),
+            0,
+            "a single connection is never read again for its digest"
+        );
+        assert_eq!(std::fs::read(dir.join("single.mp3")).unwrap(), audio);
+
+        let mut bad = request(&server.audio_url, &dir.join("bad.mp3"));
+        bad.md5 = Some("00000000000000000000000000000000".to_string());
+        let error = single.download(&bad, &progress).await.unwrap_err();
+        assert!(matches!(error, DownloadError::Integrity(_)), "{error}");
+        assert!(!dir.join("bad.mp3").exists());
+        assert_eq!(
+            single.file_hashes.load(Ordering::SeqCst),
+            0,
+            "a refused single connection reads nothing either"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A caller may hand the same progress handle to a second download (a
+    /// retry of its own, or the next file of a batch). The second download
+    /// succeeds, reports its own byte count and starts the handle at zero.
+    /// The multipart path used to take its byte count off the handle's
+    /// running total and refused a good file with a size mismatch.
+    #[tokio::test]
+    async fn a_reused_progress_handle_counts_the_download_at_hand() {
+        let audio = sample_audio(3 * 1024 * 1024 + 7);
+        let Some(server) = spawn_test_server(audio.clone(), RangeMode::Supported).await else {
+            return;
+        };
+        let dir = temp_dir("progress-reuse").await;
+        let progress = DownloadProgress::new();
+        for name in ["first.mp3", "second.mp3"] {
+            let written = engine()
+                .download(&request(&server.audio_url, &dir.join(name)), &progress)
+                .await
+                .unwrap();
+            assert_eq!(written as usize, audio.len());
+            assert_eq!(std::fs::read(dir.join(name)).unwrap(), audio);
+            assert_eq!(
+                progress.snapshot().downloaded,
+                audio.len() as u64,
+                "the handle counts the download at hand"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
