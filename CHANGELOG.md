@@ -2,6 +2,44 @@
 
 All notable changes to musid-dli are documented here. Versions follow the crate's Cargo.toml.
 
+## Unreleased
+
+Fix round from a second-model review (2026-12-05). No public item is removed and no signature changes; hosts that relied on a behaviour listed under **Changed behaviour** should read that section.
+
+### Added
+
+- Transport: `ReqwestTransport` is public, `Transport` is implemented for `Arc<dyn Transport>` and `Box<dyn Transport>`, `Http::from_profile_with_max_body` sets a response-body cap per client, `transport::DEFAULT_MAX_RESPONSE_BYTES` names the default (16 MiB), and `TransportError::into_error(provider, label)` maps a failure to its typed class. Every provider's `with_transport` / `with_transports` constructor is public; they were compiled for tests only.
+- LX JS engine: `NodeJsEngine::spawn_with_source(node, user_source, data_dir)` starts the shipped wrapper on one user script, `NodeJsEngine::set_timeout` sets how long one answer is waited for, `lx_js_engine::DEFAULT_TIMEOUT` is 15 s.
+- The README quick start compiles under `source-netease` and runs as a doctest; the crate page carries the README under that feature.
+- `Cargo.toml`: `[package.metadata.docs.rs] all-features = true`, so the next published build documents every feature-gated module; categories `api-bindings`, `asynchronous`, `network-programming` next to `multimedia::audio`; `.100x` and `verify` are excluded from the package.
+- `Cargo.lock`: `url` 2.5.9 (RUSTSEC-2026-0592, stack overflow in `Url::origin()` on nested `blob:` URLs; the crate is reached only through non-default features).
+
+### Fixed
+
+- Transport: a retryable network failure, a 429 or a 5xx used to reach the host as the non-retryable `Error::Provider`; it now keeps its class (`Network`, `RateLimited`, `Unavailable`). A reqwest failure printed the whole request URL, signatures included; the URL is no longer in the text.
+- Transport: a response body was buffered without limit (a 64 MiB answer was read whole); the read stops at the cap and fails. Every decompression step in the crate (kugou KRC, kuwo lyrics, migu MRC, qianqian gzip) reads through one bounded reader (`inflate::read_bounded`, 8 MiB).
+- Retry: the transport classifiers and the download engine disagreed about 408 and kept two backoff curves. `retry::is_transient_status` (408, 429, 5xx) answers every reader, and the download piece retry waits on `transport::next_delay`.
+- Resolve: a provider answer whose `expires_at_unix` had passed was handed to the host as a success and the next candidate was never tried; it is now a failure of that candidate (`InvalidResponse`, recorded in the health monitor and the negative cache, never stored in the stream cache).
+- Download engine: strict chunk mode launched every piece of the plan at once, however many (4096 pieces for 4 GiB on a 1 MiB cap); at most `concurrency` pieces are in flight and no piece starts after one has failed. A reqwest failure and the candidate-fallback debug line carried the full stream URL (`vkey`, signatures); the error text has no URL and the log line prints the candidate index, the count and the host. `USER_AGENT` is `musid-dli/<crate version>` (it said 0.1).
+- LX JS engine: a handler that never answered blocked the caller forever, and the shipped wrapper could not load any script (no argument was passed, the child's environment is cleared on purpose, and `node --permission` denies the `require`). The engine now waits at most `timeout`, kills the child on a timeout (`Error::Timeout`, then every later call fails), passes the user source as the wrapper's one argument and grants exactly that file to be read, reports a child that exits without an answer with its exit status and the tail of its stderr, reads at most 16 MiB per answer, and the wrapper leaves when the host closes the pipe.
+- Kuwo: a web-primary stream was labelled `Lossless/Flac` (or `High/Mp3`) although the answer declares no tier; the label now follows what the address itself declares.
+- Migu: three functions mapped a `formatType` to a tier and disagreed (ZQ32 was listed by the search parser and unknown to the resolve); one table answers every reader. A requested tier the resource does not list failed with `NotFound` beside lower-tier URLs the resolve had already collected; the closest tier at or below the request now stands in, else the lowest tier above it.
+- QQ Music: the QR login walk followed any absolute `Location` and sent every harvested cookie to each hop; the walk now ends at the first address outside `qq.com` and makes no request for it.
+
+### Changed behaviour
+
+- `resolve_candidates*`: an expired provider answer is a `ResolveFailure` ("provider returned a stream URL that has already expired") instead of a success.
+- Kuwo web primary: `quality: Unknown` / `format: Unknown` unless the address names a lossless format (`.flac`, `.wav` → `Lossless`); `.mp3` and the other lossless codecs in `AudioFormat` report the format with `quality: Unknown`.
+- Migu: a missing requested tier resolves on the closest lower tier and `quality` reports the tier served.
+- `NodeJsEngine::spawn(node, WRAPPER_SCRIPT, dir)` without a user source reports `engine closed the stream (exit status: 2): lx-bridge wrapper: no user source ...`; the shipped wrapper text gained an argument check and an exit on pipe close.
+- Download engine strict chunk mode: no more than `concurrency` requests at once.
+- Three identical `format_timestamp` copies (kuwo, kugou, migu) are one function, `lrc::format_timestamp`.
+
+### Tests
+
+- Clock-dependent tests (cache, artwork, lyrics cache, health, resolve) keep margins of a second or more on both sides of the clock; the TTL cache's earliest-expiry rule is tested without a clock.
+- New tests pin every fix above, including the download engine against a gated local Range server and the LX engine against a real `node` when one is on `PATH`.
+
 ## 0.2.1 (2026-11-22)
 
 Optimization release (post-integration-campaign audit round). Everything here is additive hardening; no breaking changes.

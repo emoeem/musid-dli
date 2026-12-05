@@ -57,12 +57,12 @@ musid-dli 不是音频播放器或解码器——它向宿主应用返回流元�
 - `download` = 下载引擎核心：HTTP range/多分段 + 重试与逐块停滞检测、候选 CDN 回落（含网易云节点重写）、尺寸/MD5 完整性门、原子 .part 暂存（无字节级断点续传，与上游一致）、标签/歌词收尾；任务编排与 UI 由宿主实现
 - `source-youtube-music` = 可选 RustyPipe Provider（GPL-3.0）；需独立缓存目录；helper 不在 PATH 时用 `RustyPipeProvider::new_with_botguard`
 - `source-netease` / `source-qqmusic` / `source-kugou` / `source-kuwo` / `source-migu` / `source-bilibili` / `source-jamendo` / `source-apple` / `source-fivesing` / `source-qianqian` / `source-joox` = 各平台原生 Provider（能力明细见英文 README 对应条目；解析路径全部由离线 fixture 钉住）
-- `lx-js-bridge` = 可选 LX Music JS 自定义音源桥（stdio 上的 JSON-lines 封套、内置 NodeJsEngine 子进程、search/musicUrl/lyric 包装器；对假引擎单测；真实用户脚本的端到端接线由宿主提供）
+- `lx-js-bridge` = 可选 LX Music JS 自定义音源桥（stdio 上的 JSON-lines 封套、内置 NodeJsEngine 子进程：带读超时运行一个用户脚本 `NodeJsEngine::spawn_with_source`、search/musicUrl/lyric 包装器；包装器对假引擎单测，引擎在有 node 时对真实 node 测试；无线上冒烟）
 - `artwork-local` / `local-cover` / `local-watch` / `ncm` / `cfg` / `stream-semantics` / `track-conversions` / `lyrics-conversions` / `lyrics-cache` / `collection-models` / `auth-model-gates` 等 = 分阶段落地特性（语义见 `Cargo.toml` 注释与 `docs/integration/` 对应设计文档）
 
 ## Transport 注入（0.2.1 起）
 
-每个 Provider 的 `with_transport(Http)` 构造器公开：宿主通过 `ClientProfile` 注入自己的代理/超时/连接池预算，或用 `Http::new(my_transport)` 挂完全自定义的 `Transport` 实现（QQ 音乐与咪咕另有第二句柄 `with_transports`）。`new()` 调用方完全不受影响——纯增量变更。组合示例见 `src/transport.rs` 模块文档与 `docs/integration/TRANSPORT_DESIGN.md` §3.1。
+每个 Provider 的 `with_transport(Http)` 构造器公开：宿主通过 `ClientProfile` 注入自己的代理/超时/连接池预算，或用 `Http::new(my_transport)` 挂完全自定义的 `Transport` 实现（QQ 音乐与咪咕另有第二句柄 `with_transports`）。`new()` 调用方完全不受影响——纯增量变更。组合示例见 `src/transport.rs` 模块文档与 `docs/integration/TRANSPORT_DESIGN.md` §3.1。内置传输对宿主的承诺：响应体最多读 16 MiB（`DEFAULT_MAX_RESPONSE_BYTES`，`Http::from_profile_with_max_body` 可改），超限直接失败而不整块缓冲；错误文本不带请求 URL（Provider 的 URL 带签名）；传输失败按类别（`Network` / `RateLimited` / `Unavailable`）经 `TransportError::into_error` 交给宿主。
 
 ## 快速开始（NetEase）
 

@@ -1,6 +1,6 @@
 # Implementation status and next phase
 
-Updated: 2026-11-20
+Updated: 2026-12-05
 
 ## Phase gate summary
 
@@ -180,3 +180,23 @@ The musid-dli + VoiceFox integration campaign is COMPLETE through F0. Phases and
 | F0 acceptance | DONE | /media/emo/code/FINAL_ACCEPTANCE_REPORT.md (per-checklist evidence, known limitations, human-required items, follow-ups) |
 
 Remaining known gaps (honest ledger): 9 voicefox legacy sources stay (musid-dli 0.2.0 lacks collection endpoints for jamendo/fivesing/apple and login faces for wy/kg/tx/bili/migu; kw/mg need face-by-face stub verification); Transport injection gap (voicefox proxy/timeout do not reach musid providers, adapter doc §4); parity counters silent for the two promoted sources. Next campaign: optimization round per the handoff (shortcomings ledger, dual-track).
+
+## Second-model review fix round (2026-12-05, after 0.2.1)
+
+A review by a model from another vendor (100x-judge, round 1) found 16 defects in 0.2.1. All 16 were reproduced offline and fixed on the review branch, one commit per area. No public item is removed and no signature changes; `CHANGELOG.md` (Unreleased) lists the behaviour changes a host can see.
+
+| Area | Finding | Fix | Commit |
+|---|---|---|---|
+| transport | host injection did not compile (F1); signed URLs in error text (F2); retryable failures mapped to `Provider` (F3); unbounded response body (F4); stale dead-code allow (F16) | public seam and constructors, `without_url`, `TransportError::into_error`, 16 MiB body cap | 4b2359a |
+| download | URLs in logs and errors (F7); two retry curves and a 408 disagreement (F11); User-Agent 0.1 (F12); every piece launched at once (F15) | `network_error`, `url_host`, one classifier and one curve, versioned User-Agent, in-flight bound | f4b832b |
+| resolve | an expired stream returned as a success (F5) | `unusable_reason`; the next candidate is tried | 79827a2 |
+| LX JS engine | a silent handler blocked forever; the shipped wrapper loaded no script (F6) | reader thread with a timeout, `spawn_with_source`, exit report, 16 MiB answer cap | 2c08090 |
+| kuwo | lossless label without evidence in the answer (F9) | `web_url_tier` | 7cc7ddc |
+| migu | three tier tables in disagreement; `NotFound` on a missing tier (F10) | one table, `substitute_index`; every decompression step in the crate bounded at 8 MiB | a20bf13 |
+| qqmusic | the login walk sent cookies to any host (F14) | `is_qq_url` | 348a4ca |
+| tests | clock margins of 2 to 150 ms (F13) | margins of a second or more on both sides | 6a6388c |
+| README | the quick start did not compile on default features (F8) | feature line and a doctest | 4b2359a |
+
+Still open from the same review (not defects, each a design choice): the `lyrics` feature pulls `lyrics-helper` (101 crates) for one call site (O1); the download MD5 gate re-reads the whole file after a single-connection download (O3); `search.rs` builds every provider future up front (O6). O2 and O4 closed with F11 and F4, O5 with the shared `lrc::format_timestamp`.
+
+Human-required, unchanged: this round made no live provider call. The kuwo web tier, the migu stand-in path and the QQ login walk are pinned by offline fixtures and mocks only.

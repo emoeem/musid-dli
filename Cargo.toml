@@ -7,9 +7,21 @@ license = "MIT"
 description = "Modular Rust music metadata, provider aggregation, stream resolution and local music library"
 repository = "https://github.com/emoeem/musid-dli"
 readme = "README.md"
-exclude = [".github"]
+# `.100x` (review runs) and `verify` (the property ledger) are tracked in
+# git and belong to the repository, not to the crate.
+exclude = [".github", ".100x", "verify"]
 keywords = ["music", "streaming", "netease", "bilibili", "lyrics"]
-categories = ["multimedia::audio"]
+categories = [
+    "api-bindings",
+    "asynchronous",
+    "multimedia::audio",
+    "network-programming",
+]
+
+[package.metadata.docs.rs]
+# Every module is behind a feature; without this the source_* / download /
+# transport pages are missing from the published documentation.
+all-features = true
 
 [lib]
 name = "musid_dli"

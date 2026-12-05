@@ -571,7 +571,9 @@ Evidence read this session:
   `RangesUnsupported` means strategy switch, not resend) and 408 joins the
   retry set, which `classify_http` does not retry. Merging would either dilute
   `classify_http` or fork it per caller; both violate the one-classifier
-  constraint.
+  constraint. *(Closed 2026-12-05: `classify_http` retries 408 too, the
+  download engine asks `retry::is_transient_status`, and its piece retry waits
+  on `next_delay`. See §9.)*
 - Streaming: the engine consumes `bytes_stream()` for multi-hundred-MB bodies;
   `TransportResponse` is a fully buffered `Vec<u8>` by design (§4.2). Buffering
   is right for the provider API face (all provider calls are small JSON/bytes)
@@ -721,3 +723,35 @@ stated (revision 3 re-ran the battery after the P-1..P-7 fixes):
 
 Full-matrix gates (all-features clippy/test, MSRV, tri-platform) are the outer
 script's responsibility and are NOT claimed here.
+
+## 9. Review changes (2026-12-05)
+
+A second-model review of 0.2.1 found that parts of this design were not
+true of the code. What changed, by section:
+
+- **§4 is public now.** `Transport`, `Http`, `ClientProfile`, `RetryPolicy`,
+  `TransportRequest`, `TransportResponse`, `TransportError`, `HttpMethod`,
+  `MockTransport` and `ReqwestTransport` are `pub`, re-exported at the crate
+  root under the twelve-feature `any(...)` gate, and `Http::new` is public.
+  Every provider's `with_transport` / `with_transports` constructor lost its
+  `#[cfg(test)]`. §3.1 was written as if this were so.
+- **§4.2, the error bridge.** `into_provider_error` still exists and keeps
+  its text; it now delegates to `TransportError::into_error`, which gives the
+  failure its class: `Transport` → `Error::Network`, `Status` 408 →
+  `Network`, 429 → `RateLimited`, 5xx → `Unavailable`, anything else →
+  `Provider`. The reqwest text inside `Transport(String)` is produced with
+  `Error::without_url()`: a provider URL carries a signature, and the old
+  text printed all of it.
+- **§4.1, "fully buffer the response body".** `ReqwestTransport::send`
+  reads at most `DEFAULT_MAX_RESPONSE_BYTES` (16 MiB;
+  `Http::from_profile_with_max_body` sets another cap): `Content-Length`
+  announces a longer body up front, a chunked one is cut at the cap, and the
+  failure is `TransportError::Body`, which the engine never retries. Every
+  decompression step downstream reads through `inflate::read_bounded`
+  (8 MiB), because a capped body can still expand a thousandfold.
+- **§5 and §6, one classifier.** `retry::is_transient_status` (408, 429,
+  5xx) is asked by `classify_http`, by `into_error` and by
+  `DownloadError::is_retryable`; the download engine's private backoff is
+  gone and its piece retry waits on `next_delay` with its own `RetryPolicy`
+  (400 ms base, as before).
+- **§4.5, dead code.** The module-wide `#![allow(dead_code)]` is removed.

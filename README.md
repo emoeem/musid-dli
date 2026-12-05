@@ -40,7 +40,7 @@ The initial public models, capability-specific provider traits, registry, concur
 - source-fivesing = optional native 5sing provider (unsigned search, three-tier stream URLs with backups, LRC lyrics via song metadata, playlist metadata; parsing pinned by offline fixtures in tests/fixtures/fivesing; track lists are JS-rendered and unsupported)
 - source-qianqian = optional native Qianqian provider (91q.com; signed search, tracklink rate ladder with anonymous full files for free tracks and honest NotFound for VIP-gated ones, plain LRC lyrics, playlist categories/lists/detail, albums, song/playlist/album link parsing; parsing pinned by offline fixtures in tests/fixtures/qianqian; playlist keyword search is platform-refused and parses to an empty result, artists unimplemented: the upstream artist flag is phantom)
 - source-joox = optional native JOOX provider (OpenJOOX web API: signed search, encrypted song-id stream URLs, plain LRC lyrics via JSONP, playlist search (parses to an empty result per upstream parity), playlist/album containers, song/playlist/album link resolution; parsing pinned by offline fixtures in tests/fixtures/joox; no login face exists upstream)
-- lx-js-bridge = optional LX Music JS custom-source bridge (JSON-lines envelope over stdio, in-tree NodeJsEngine child process, JsBridgeProvider wrappers for search/musicUrl/lyric; unit-tested against a fake engine; no online smoke: end-to-end wiring with a real user script is host-provided)
+- lx-js-bridge = optional LX Music JS custom-source bridge (JSON-lines envelope over stdio, in-tree NodeJsEngine child process that runs one user script under a read timeout, `NodeJsEngine::spawn_with_source`; JsBridgeProvider wrappers for search/musicUrl/lyric, unit-tested against a fake engine while the engine is tested against a real node when there is one; no online smoke)
 
 ## Transport injection (0.2.1)
 
@@ -48,6 +48,13 @@ Every provider's `with_transport(Http)` constructor is public: hosts inject
 their own proxy/timeout budget through a `ClientProfile`, or a fully custom
 `Transport` implementation via `Http::new`. See the `src/transport.rs` module
 docs for the composition sketch.
+
+What the built-in transport promises the host: a response body is read up to
+16 MiB (`DEFAULT_MAX_RESPONSE_BYTES`; `Http::from_profile_with_max_body`
+sets another cap) and a longer one fails without being buffered whole; no
+error text carries the request URL, because provider URLs carry signatures;
+and a transport failure reaches the host with its class (`Network`,
+`RateLimited`, `Unavailable`) through `TransportError::into_error`.
 
 ## NetEase provider quick start
 
