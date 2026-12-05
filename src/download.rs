@@ -8,6 +8,11 @@
 //! the post-download tag/lyric finish (tags.rs plus the `write_metadata`
 //! implementation from `voicefox source/src/local/metadata.rs`).
 //!
+//! Two departures from the upstream engine: a failed request reaches the host
+//! as text without the request URL (`network_error`, because stream URLs carry
+//! signed query parameters), and in strict chunk mode at most `concurrency`
+//! pieces are in flight however many pieces the plan holds.
+//!
 //! Scope boundary (2026-11-18, see docs/IMPLEMENTATION_STATUS.md): this is the
 //! library-level engine core only. Download task orchestration, the task
 //! records database, the task UI, WebDAV upload and the filename template
@@ -39,20 +44,24 @@
 //!   stays host-side); the duration-tolerance verdict of `validate_audio` is
 //!   ported unchanged.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use crate::error::{Error, ErrorCategory, ErrorDetail};
 use crate::models::StreamInfo;
+use crate::transport::{RetryPolicy, next_delay};
 use md5::{Digest, Md5};
 use reqwest::header::{
     ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, HeaderMap, HeaderName, HeaderValue, RANGE,
 };
 use tokio::io::AsyncWriteExt;
 
-pub const USER_AGENT: &str = "musid-dli/0.1";
+/// The engine's User-Agent, `<crate>/<version>`: what a provider can
+/// attribute, and what a per-version rate limit keys on.
+pub const USER_AGENT: &str = concat!("musid-dli/", env!("CARGO_PKG_VERSION"));
 
 /// Download request. `dest` is the final file name; the staging file is
 /// written next to it and atomically renamed on success.
@@ -109,7 +118,9 @@ pub fn download_request_from_stream(stream: &StreamInfo, dest: PathBuf) -> Downl
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadOptions {
-    /// Piece concurrency for one file.
+    /// Piece concurrency for one file: how many pieces are requested at once,
+    /// clamped to `1..=16`. In strict chunk mode the plan may hold more
+    /// pieces than this; the extra ones wait their turn.
     pub concurrency: usize,
     /// Whether multipart download is enabled.
     pub multipart: bool,
@@ -152,14 +163,16 @@ pub enum DownloadError {
 }
 
 impl DownloadError {
-    /// Network errors and 5xx are retryable; integrity and cancellation are not.
+    /// Network errors and the transient statuses are retryable
+    /// (`retry::is_transient_status`: 408, 429 and 5xx, the same statuses the
+    /// transport engine resends); integrity and cancellation are not.
     pub fn is_retryable(&self) -> bool {
         match self {
             DownloadError::Network(_) | DownloadError::Io(_) => true,
             // "Ranges unsupported" means "switch strategy": the caller falls
             // back to the single-connection path.
             DownloadError::RangesUnsupported => true,
-            DownloadError::Http { status } => *status >= 500 || *status == 408 || *status == 429,
+            DownloadError::Http { status } => crate::retry::is_transient_status(*status),
             DownloadError::Cancelled | DownloadError::Integrity(_) | DownloadError::Other(_) => {
                 false
             }
@@ -167,11 +180,12 @@ impl DownloadError {
     }
 }
 
-/// The statuses [`DownloadError::is_retryable`] already treats as transient
-/// (`download.rs:132`): 5xx joins 408. Shared by the category bridge so the
-/// two faces cannot drift apart.
+/// The transient statuses that mean "the provider is down", as opposed to
+/// 429 which is rate limiting: 5xx joins 408. A subset of
+/// `retry::is_transient_status`, which is what [`DownloadError::is_retryable`]
+/// asks; shared by the category bridge so the two faces cannot drift apart.
 fn is_unavailable_status(status: u16) -> bool {
-    status >= 500 || status == 408
+    crate::retry::is_transient_status(status) && status != 429
 }
 
 impl DownloadError {
@@ -261,6 +275,23 @@ impl DownloadError {
             },
         }
     }
+}
+
+/// A reqwest failure as the engine's `Network` error, without the request
+/// URL: stream URLs carry vkeys and signed query parameters, and reqwest
+/// prints the whole URL.
+fn network_error(error: reqwest::Error) -> DownloadError {
+    DownloadError::Network(error.without_url().to_string())
+}
+
+/// The host of a URL and nothing after it: no path, and above all no query,
+/// where a signed URL keeps its credentials. `<unparsed>` when the string
+/// does not start with `scheme://`.
+fn url_host(url: &str) -> &str {
+    let Some((_, rest)) = url.split_once("://") else {
+        return "<unparsed>";
+    };
+    rest.split(['/', '?', '#']).next().unwrap_or(rest)
 }
 
 /// Download progress. Callers poll a snapshot; the download task never blocks.
@@ -405,7 +436,7 @@ impl DownloadEngine {
             .timeout(self.request_timeout)
             .send()
             .await
-            .map_err(|error| DownloadError::Network(error.to_string()))?;
+            .map_err(network_error)?;
         let status = response.status();
         if !status.is_success() {
             return Err(DownloadError::Http {
@@ -420,11 +451,7 @@ impl DownloadEngine {
             )));
         }
         let mut buffer = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|error| DownloadError::Network(error.to_string()))?
-        {
+        while let Some(chunk) = response.chunk().await.map_err(network_error)? {
             buffer.extend_from_slice(&chunk);
             if buffer.len() as u64 > limit {
                 return Err(DownloadError::Other(format!(
@@ -458,8 +485,10 @@ impl DownloadEngine {
         for (index, url) in candidates.iter().enumerate() {
             if index > 0 {
                 tracing::debug!(
-                    "download retrying with candidate url: {} (for {})",
-                    url,
+                    "download retrying with candidate {} of {} from host {} (for {})",
+                    index + 1,
+                    candidates.len(),
+                    url_host(url),
                     req.dest.display()
                 );
                 progress.reset();
@@ -649,7 +678,7 @@ impl DownloadEngine {
         .map_err(|_| {
             DownloadError::Network("timed out waiting for the download response".to_string())
         })?
-        .map_err(|error| DownloadError::Network(error.to_string()))?;
+        .map_err(network_error)?;
         let status = response.status();
         if !status.is_success() {
             return Err(DownloadError::Http {
@@ -665,7 +694,7 @@ impl DownloadEngine {
         loop {
             progress.check_cancelled()?;
             let chunk = match tokio::time::timeout(self.request_timeout, response.chunk()).await {
-                Ok(result) => result.map_err(|error| DownloadError::Network(error.to_string()))?,
+                Ok(result) => result.map_err(network_error)?,
                 Err(_) => {
                     return Err(DownloadError::Network(format!(
                         "download stalled: no new data for {} seconds",
@@ -756,23 +785,33 @@ impl DownloadEngine {
         let file = Arc::new(file);
 
         let attempts = self.options.max_retries.max(1);
+        // At most `concurrency` pieces are in flight, however many pieces the
+        // plan holds (a 4 GiB file on a 1 MiB cap is 4096 pieces): every piece
+        // at once is how a CDN answers 403 for all of them. The cap of 16 is
+        // the one both range planners apply to the worker count.
+        let in_flight = self.options.concurrency.clamp(1, 16);
+        let mut pending: VecDeque<(u64, u64)> = parts.into_iter().collect();
         let mut tasks = tokio::task::JoinSet::new();
-        for (start, end) in parts {
-            tasks.spawn(download_part(
-                self.client.clone(),
-                url.to_string(),
-                req.headers.clone(),
-                start,
-                end,
-                Arc::clone(&file),
-                Arc::clone(progress),
-                attempts,
-                self.request_timeout,
-            ));
-        }
-
         let mut first_error: Option<DownloadError> = None;
-        while let Some(result) = tasks.join_next().await {
+        loop {
+            while tasks.len() < in_flight
+                && let Some((start, end)) = pending.pop_front()
+            {
+                tasks.spawn(download_part(
+                    self.client.clone(),
+                    url.to_string(),
+                    req.headers.clone(),
+                    start,
+                    end,
+                    Arc::clone(&file),
+                    Arc::clone(progress),
+                    attempts,
+                    self.request_timeout,
+                ));
+            }
+            let Some(result) = tasks.join_next().await else {
+                break;
+            };
             let error = match result {
                 Ok(Ok(())) => continue,
                 Ok(Err(error)) => error,
@@ -781,6 +820,7 @@ impl DownloadEngine {
             if first_error.is_none() {
                 first_error = Some(error);
                 // Do not wait for the remaining pieces once one has failed.
+                pending.clear();
                 tasks.abort_all();
             }
         }
@@ -862,7 +902,7 @@ async fn part_attempt(
         .map_err(|_| {
             DownloadError::Network("timed out waiting for the piece response".to_string())
         })?
-        .map_err(|error| DownloadError::Network(error.to_string()))?;
+        .map_err(network_error)?;
     let status = response.status();
     if !status.is_success() {
         return Err(DownloadError::Http {
@@ -883,7 +923,7 @@ async fn part_attempt(
         let chunk = match tokio::time::timeout(request_timeout, response.chunk()).await {
             Ok(Ok(Some(chunk))) => chunk,
             Ok(Ok(None)) => break Ok(()),
-            Ok(Err(error)) => break Err(DownloadError::Network(error.to_string())),
+            Ok(Err(error)) => break Err(network_error(error)),
             Err(_) => {
                 break Err(DownloadError::Network(format!(
                     "piece download stalled: no new data for {} seconds",
@@ -1133,21 +1173,29 @@ fn staging_path(dest: &Path) -> PathBuf {
     dest.with_file_name(format!(".{name}.part"))
 }
 
-/// Exponential backoff with jitter so concurrent pieces do not retry in lockstep.
-async fn sleep_before_retry(attempt: u32) {
-    let backoff = 400u64.saturating_mul(1 << attempt.min(5)).min(8_000);
-    let jitter = (retry_jitter_seed() % 250) as u64;
-    tokio::time::sleep(Duration::from_millis(backoff + jitter)).await;
+/// The piece retry's budget on the crate's one backoff curve
+/// (`transport::next_delay`): 400ms base, 8s cap, 250ms jitter, so concurrent
+/// pieces do not retry in lockstep. The retry counts here are unused: how
+/// many times a piece is resent is the engine's `max_retries` option, and
+/// whether a failure may be resent at all has one answer in the crate,
+/// `DownloadError::is_retryable` on top of `retry::is_transient_status`.
+const RETRY_POLICY: RetryPolicy = RetryPolicy {
+    transport_retries: 0,
+    api_retries: 0,
+    base_delay: Duration::from_millis(400),
+    max_delay: Duration::from_secs(8),
+    jitter: Duration::from_millis(250),
+    retry_after_cap: Duration::from_secs(10),
+};
+
+/// Backoff before piece retry number `attempt` (one-based). The pure half of
+/// [`sleep_before_retry`], so its bounds are unit-testable.
+fn retry_delay(attempt: u32) -> Duration {
+    next_delay(&RETRY_POLICY, attempt as usize, None)
 }
 
-fn retry_jitter_seed() -> u128 {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.subsec_nanos() as u128)
-        .unwrap_or(0);
-    nanos.wrapping_mul(31).wrapping_add(seq as u128)
+async fn sleep_before_retry(attempt: u32) {
+    tokio::time::sleep(retry_delay(attempt)).await;
 }
 
 // ───────────────────────── Post-download finish ─────────────────────────
@@ -1724,6 +1772,76 @@ mod tests {
     }
 
     #[test]
+    fn user_agent_names_the_crate_version() {
+        assert_eq!(USER_AGENT, concat!("musid-dli/", env!("CARGO_PKG_VERSION")));
+    }
+
+    /// One answer per status in the whole crate: a status is resent by the
+    /// download engine exactly when the transport classifiers resend it, and
+    /// it means "provider down" exactly when it is transient but not 429.
+    #[test]
+    fn http_status_retry_and_category_agree_with_the_shared_classifier() {
+        for status in 100..=599u16 {
+            let error = DownloadError::Http { status };
+            let transient = crate::retry::is_transient_status(status);
+            assert_eq!(error.is_retryable(), transient, "status {status}");
+            assert_eq!(
+                crate::retry::classify_http(status, 0, 1) == crate::retry::StepOutcome::Retry,
+                transient,
+                "status {status}"
+            );
+            assert_eq!(
+                error.category() == ErrorCategory::Unavailable,
+                transient && status != 429,
+                "status {status}"
+            );
+        }
+        assert_eq!(
+            DownloadError::Http { status: 429 }.category(),
+            ErrorCategory::RateLimited
+        );
+        assert_eq!(
+            DownloadError::Http { status: 403 }.category(),
+            ErrorCategory::Provider
+        );
+    }
+
+    /// The piece retry waits on the crate's one backoff curve: never less
+    /// than the exponential step, never more than that step plus the jitter.
+    #[test]
+    fn piece_retry_delay_follows_the_shared_backoff_curve() {
+        for attempt in 0..=10u32 {
+            let exponential = Duration::from_millis(400)
+                .saturating_mul(1 << attempt.min(6))
+                .min(Duration::from_secs(8));
+            let delay = retry_delay(attempt);
+            assert!(
+                delay >= exponential,
+                "attempt {attempt}: {delay:?} is below {exponential:?}"
+            );
+            assert!(
+                delay <= exponential + Duration::from_millis(250),
+                "attempt {attempt}: {delay:?} is above {exponential:?} plus the jitter"
+            );
+        }
+        assert!(retry_delay(1) <= Duration::from_millis(1_050));
+        assert!(retry_delay(50) >= Duration::from_secs(8));
+    }
+
+    #[test]
+    fn url_host_keeps_the_host_and_drops_the_query() {
+        assert_eq!(
+            url_host("https://dns.example.com/a/b.mp3?vkey=VKEY_VALUE&sign=SIGN_VALUE"),
+            "dns.example.com"
+        );
+        assert_eq!(url_host("http://127.0.0.1:8080/audio"), "127.0.0.1:8080");
+        assert_eq!(url_host("https://[::1]:443/a.mp3"), "[::1]:443");
+        assert_eq!(url_host("https://example.com?q=1"), "example.com");
+        assert_eq!(url_host("https://example.com/#frag"), "example.com");
+        assert_eq!(url_host("/relative/path"), "<unparsed>");
+    }
+
+    #[test]
     fn magic_sniffer_recognises_the_common_audio_containers() {
         assert_eq!(sniff_audio_extension(b"ID3\x04\x00"), Some("mp3"));
         assert_eq!(sniff_audio_extension(b"fLaC\x00\x00\x00"), Some("flac"));
@@ -1943,6 +2061,7 @@ mod tests {
 #[cfg(test)]
 mod http_tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2092,6 +2211,122 @@ mod http_tests {
         Some((start, end))
     }
 
+    /// A Range server that holds every piece open until `gate` is notified
+    /// (except a piece whose start is `deny_start`, which is refused at
+    /// once), and records how many pieces were open at the same time, the
+    /// largest piece offset it was asked for and the `User-Agent` it saw.
+    #[derive(Clone)]
+    struct GatedServer {
+        audio_url: String,
+        open: Arc<AtomicUsize>,
+        peak: Arc<AtomicUsize>,
+        max_start: Arc<AtomicU64>,
+        user_agent: Arc<std::sync::Mutex<Option<String>>>,
+    }
+
+    async fn spawn_gated_server(
+        audio: Vec<u8>,
+        gate: Arc<tokio::sync::Notify>,
+        deny_start: Option<u64>,
+    ) -> Option<GatedServer> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.ok()?;
+        let addr = listener.local_addr().ok()?;
+        let server = GatedServer {
+            audio_url: format!("http://{addr}/audio"),
+            open: Arc::new(AtomicUsize::new(0)),
+            peak: Arc::new(AtomicUsize::new(0)),
+            max_start: Arc::new(AtomicU64::new(0)),
+            user_agent: Arc::new(std::sync::Mutex::new(None)),
+        };
+        tokio::spawn({
+            let state = server.clone();
+            async move {
+                loop {
+                    let Ok((mut stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let (audio, gate, state) = (audio.clone(), Arc::clone(&gate), state.clone());
+                    tokio::spawn(async move {
+                        let mut buffer = vec![0u8; 4096];
+                        let read = stream.read(&mut buffer).await.unwrap_or(0);
+                        let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+                        let header = |name: &str| {
+                            request.lines().find_map(|line| {
+                                let (key, value) = line.split_once(':')?;
+                                key.eq_ignore_ascii_case(name)
+                                    .then(|| value.trim().to_string())
+                            })
+                        };
+                        if let Some(agent) = header("user-agent") {
+                            *state.user_agent.lock().unwrap() = Some(agent);
+                        }
+                        let Some((start, end)) =
+                            header("range").as_deref().and_then(parse_bytes_range)
+                        else {
+                            // Not a piece (a probe): answer it at once.
+                            let response = format!(
+                                "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                audio.len()
+                            );
+                            let _ = stream.write_all(response.as_bytes()).await;
+                            let _ = stream.shutdown().await;
+                            return;
+                        };
+                        state.max_start.fetch_max(start, Ordering::SeqCst);
+                        let total = audio.len();
+                        let response: Vec<u8> = if Some(start) == deny_start {
+                            "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                .as_bytes()
+                                .to_vec()
+                        } else {
+                            let open = state.open.fetch_add(1, Ordering::SeqCst) + 1;
+                            state.peak.fetch_max(open, Ordering::SeqCst);
+                            gate.notified().await;
+                            state.open.fetch_sub(1, Ordering::SeqCst);
+                            let end = (end as usize).min(total.saturating_sub(1));
+                            let start = (start as usize).min(end);
+                            let body = &audio[start..=end];
+                            format!(
+                                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                total.saturating_sub(1),
+                                body.len()
+                            )
+                            .as_bytes()
+                            .iter()
+                            .copied()
+                            .chain(body.iter().copied())
+                            .collect()
+                        };
+                        let _ = stream.write_all(&response).await;
+                        let _ = stream.shutdown().await;
+                    });
+                }
+            }
+        });
+        Some(server)
+    }
+
+    /// Poll `condition` every 2ms; a condition that never holds fails the
+    /// test instead of hanging it.
+    async fn wait_for(mut condition: impl FnMut() -> bool) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !condition() {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("the engine never reached the server");
+    }
+
+    /// A 16 KiB strict-chunk request in 1 KiB pieces, two workers: the plan
+    /// holds 16 pieces, and no more than 2 may be open at any moment.
+    fn gated_chunk_request(server: &GatedServer, dest: &Path) -> DownloadRequest {
+        let mut req = request(&server.audio_url, dest);
+        req.expected_size = Some(16 * 1024);
+        req.max_chunk_size = 1024;
+        req
+    }
+
     fn engine() -> DownloadEngine {
         DownloadEngine::new(
             "",
@@ -2129,11 +2364,21 @@ mod http_tests {
         data
     }
 
+    /// A per-call suffix for temp folder names.
+    fn unique_suffix() -> u64 {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.subsec_nanos() as u64)
+            .unwrap_or(0);
+        (nanos << 8) ^ COUNTER.fetch_add(1, Ordering::Relaxed)
+    }
+
     async fn temp_dir(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "musid-dli-dl-{tag}-{}-{}",
             std::process::id(),
-            retry_jitter_seed() as u64
+            unique_suffix()
         ));
         tokio::fs::create_dir_all(&dir).await.unwrap();
         dir
@@ -2260,6 +2505,128 @@ mod http_tests {
         assert_eq!(
             std::fs::read(dir.join("chunked.mp3")).unwrap(),
             sample_audio(10 * 1024)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn network_errors_carry_no_request_url() {
+        // A loopback port that just closed: the connection is refused.
+        let addr = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap()
+        };
+        let url = format!("http://{addr}/a.mp3?vkey=VKEY_VALUE");
+        let raw = reqwest::Client::new().get(&url).send().await.unwrap_err();
+        // Control: reqwest's own text does print the query.
+        assert!(raw.to_string().contains("VKEY_VALUE"), "control: {raw}");
+        let redacted = network_error(raw);
+        assert!(redacted.is_retryable());
+        assert!(!redacted.to_string().contains("VKEY_VALUE"), "{redacted}");
+
+        // The same text is what a host gets back from the engine.
+        let dir = temp_dir("redacted").await;
+        let progress = DownloadProgress::new();
+        let mut engine = engine();
+        engine.options.max_retries = 1;
+        let error = engine
+            .download(&request(&url, &dir.join("a.mp3")), &progress)
+            .await
+            .unwrap_err();
+        let text = error.to_string();
+        assert!(matches!(error, DownloadError::Network(_)), "{text}");
+        assert!(!text.is_empty());
+        for secret in ["VKEY_VALUE", "/a.mp3"] {
+            assert!(!text.contains(secret), "{text}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn strict_chunk_mode_keeps_at_most_concurrency_pieces_in_flight() {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let Some(server) =
+            spawn_gated_server(sample_audio(16 * 1024), Arc::clone(&gate), None).await
+        else {
+            return; // sandbox without loopback listening: skip
+        };
+        let dir = temp_dir("inflight").await;
+        let progress = DownloadProgress::new();
+        let mut engine = engine();
+        engine.options.concurrency = 2;
+        let req = gated_chunk_request(&server, &dir.join("chunked.mp3"));
+
+        let download = tokio::spawn({
+            let progress = Arc::clone(&progress);
+            async move { engine.download(&req, &progress).await }
+        });
+        // The first wave is two open pieces, held by the gate.
+        wait_for(|| server.open.load(Ordering::SeqCst) >= 2).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(
+            server.peak.load(Ordering::SeqCst),
+            2,
+            "a third piece was requested while two were still open"
+        );
+
+        // Open the gate wave by wave until every piece has been served.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !download.is_finished() {
+                gate.notify_waiters();
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the bounded download never finished");
+        let written = download.await.unwrap().unwrap();
+        assert_eq!(written, 16 * 1024);
+        assert_eq!(
+            std::fs::read(dir.join("chunked.mp3")).unwrap(),
+            sample_audio(16 * 1024)
+        );
+        assert_eq!(server.peak.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            server.user_agent.lock().unwrap().as_deref(),
+            Some(USER_AGENT),
+            "the engine must send its own User-Agent"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_failed_piece_ends_the_download_without_starting_the_rest() {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        // The first piece is refused at once; every later piece would hang.
+        let Some(server) =
+            spawn_gated_server(sample_audio(16 * 1024), Arc::clone(&gate), Some(0)).await
+        else {
+            return; // sandbox without loopback listening: skip
+        };
+        let dir = temp_dir("failedpiece").await;
+        let progress = DownloadProgress::new();
+        let mut engine = engine();
+        engine.options.concurrency = 2;
+
+        let error = tokio::time::timeout(
+            Duration::from_secs(10),
+            engine.download(
+                &gated_chunk_request(&server, &dir.join("chunked.mp3")),
+                &progress,
+            ),
+        )
+        .await
+        .expect("a hanging piece was waited for instead of abandoned")
+        .unwrap_err();
+        assert!(
+            matches!(error, DownloadError::Http { status: 403 }),
+            "{error}"
+        );
+        // Pieces are 1 KiB: only the refused first piece and the one that
+        // shared its wave were ever asked for.
+        assert!(
+            server.max_start.load(Ordering::SeqCst) < 2048,
+            "pieces kept starting after one had failed: max start {}",
+            server.max_start.load(Ordering::SeqCst)
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

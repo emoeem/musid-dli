@@ -435,8 +435,8 @@ pub(crate) fn next_delay(
 }
 
 /// Bounded `[0, bound_ms]` jitter from a hashed mix of system nanos and a
-/// monotonic counter (same lockstep-avoidance idea as
-/// `download.rs::retry_jitter_seed`).
+/// monotonic counter. Every retry in the crate waits on this curve, so two
+/// loops that fail together do not retry together.
 fn jitter_millis(bound: Duration) -> u64 {
     let bound_ms = bound.as_millis() as u64;
     if bound_ms == 0 {
