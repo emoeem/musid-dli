@@ -7,22 +7,32 @@
 //! only files the child can read; no env inheritance; the session cookies
 //! never enter the process.
 //!
+//! Supervision: one answer is waited for at most `timeout`
+//! ([`NodeJsEngine::set_timeout`], [`DEFAULT_TIMEOUT`] by default). A child
+//! that does not answer in time, or whose output ends without an answer, is
+//! killed and the failure is reported; every later call on that engine fails
+//! at once, so the host starts a new one.
+//!
 //! Errors are classified per the host contract (slice `lx-js-error-mapping`,
 //! AUTH_REGISTRY_DESIGN.md §8 item 9 / §9.8): sandbox / bridge-infrastructure
 //! failures → `ProviderInternal`, response-envelope violations →
 //! `InvalidResponse`, a missing contract result → `UnsupportedOperation`.
-//! Message texts are byte-identical to the pre-slice catch-all values and
-//! ride the `detail` slot.
+//! A handler that does not answer in time is [`Error::Timeout`], a category
+//! of its own. Message texts are byte-identical to the pre-slice catch-all
+//! values and ride the `detail` slot.
 use crate::lx_js::{JsRequest, JsResponse};
 use crate::{Error, ErrorDetail, Result};
 use serde_json::{Value, json};
 use std::{
-    io::{BufRead, BufReader, Write},
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, Command, ExitStatus, Stdio},
+    sync::mpsc::{self, Receiver, RecvTimeoutError},
     sync::{
         Mutex,
         atomic::{AtomicU64, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 /// Classification constructors for the bridge error mapping (slice
@@ -82,31 +92,164 @@ fn handler_failure(label: &str, error: Option<String>) -> Error {
     ))
 }
 
+/// How long one answer is waited for unless the host sets another limit:
+/// the same 15 seconds a provider request gets
+/// (`transport::ClientProfile::provider_default`).
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Longest answer line the engine reads. A user script is untrusted code, so
+/// one answer must not grow the host's memory without bound.
+const MAX_ANSWER_BYTES: u64 = 16 * 1024 * 1024;
+
+/// How much of the child's stderr an infrastructure failure reports.
+const STDERR_TAIL_BYTES: u64 = 512;
+
+/// How long a child that closed its output is given to exit before it is
+/// reported without an exit status.
+const EXIT_GRACE: Duration = Duration::from_secs(1);
+
+/// One answer read from the child's output by the reader thread.
+#[derive(Debug, PartialEq, Eq)]
+enum Answer {
+    Line(String),
+    /// A line past [`MAX_ANSWER_BYTES`]: the rest of it is not read.
+    TooLong,
+}
+
+/// Read one answer line into `Answer::Line`. `None` is the end of the
+/// output. A last line without a newline still counts as a line.
+fn read_answer(reader: &mut impl BufRead) -> Option<Answer> {
+    let mut line = String::new();
+    // `Take` stops `read_line` at the limit instead of after the newline.
+    let read = (&mut *reader)
+        .take(MAX_ANSWER_BYTES)
+        .read_line(&mut line)
+        .unwrap_or(0);
+    if read == 0 {
+        return None;
+    }
+    let complete = (read as u64) < MAX_ANSWER_BYTES || line.ends_with('\n');
+    Some(if complete {
+        Answer::Line(line)
+    } else {
+        Answer::TooLong
+    })
+}
+
+/// The text for a child that ended its output without an answer: the exit
+/// status when it has one, then the tail of its stderr.
+fn closed_message(status: Option<ExitStatus>, stderr_tail: &str) -> String {
+    // `ExitStatus` renders its own "exit status: N" or "signal: ...".
+    let status = status
+        .map(|status| format!(" ({status})"))
+        .unwrap_or_default();
+    let stderr_tail = stderr_tail.trim();
+    let stderr = if stderr_tail.is_empty() {
+        String::new()
+    } else {
+        format!(": {stderr_tail}")
+    };
+    format!("engine closed the stream{status}{stderr}")
+}
+
 pub struct NodeJsEngine {
-    child: Mutex<Child>,
-    stdin: Mutex<ChildStdin>,
-    stdout: BufReader<ChildStdout>,
+    child: Mutex<Option<Child>>,
+    stdin: Mutex<Option<ChildStdin>>,
+    /// Answer lines from the reader thread, which owns the child's stdout.
+    answers: Mutex<Receiver<Answer>>,
     next_id: AtomicU64,
+    timeout: Duration,
+    /// Where the child's stderr goes, read back when it ends without an answer.
+    stderr_log: PathBuf,
+    /// Why the engine can no longer answer, once it cannot.
+    stopped: Mutex<Option<&'static str>>,
 }
 
 impl NodeJsEngine {
-    /// Spawn `node --permission <wrapper>` with the wrapper script generated
-    /// into `data_dir`. The wrapper requires the user's custom-source file
-    /// path; the host passes the LX protocol handler module inside it.
+    /// Start the shipped [`WRAPPER_SCRIPT`] on one user script.
+    ///
+    /// `user_source` is the user's custom-source file (relative paths are
+    /// taken from the current directory). It is passed to the wrapper as its
+    /// one argument and it is the only file, besides the wrapper, the child
+    /// may read.
+    ///
+    /// ```no_run
+    /// use musid_dli::lx_js_engine::NodeJsEngine;
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let mut engine = NodeJsEngine::spawn_with_source("node", "my-source.js", "/tmp/lx-bridge")?;
+    /// let url = engine.music_url("song-id", "320k")?;
+    /// let lyric = engine.lyric("song-id")?;
+    /// # let _ = (url, lyric);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn spawn_with_source(node_path: &str, user_source: &str, data_dir: &str) -> Result<Self> {
+        Self::start(
+            node_path,
+            Some(user_source),
+            data_dir,
+            DEFAULT_TIMEOUT,
+            WRAPPER_SCRIPT,
+        )
+    }
+
+    /// Start a host-written wrapper script.
+    ///
+    /// The wrapper is the child's entry point and the only file the child may
+    /// read, and the child inherits no environment variable. The shipped
+    /// [`WRAPPER_SCRIPT`] needs a user source, so it belongs to
+    /// [`Self::spawn_with_source`]; started here it exits at once.
     pub fn spawn(node_path: &str, wrapper_script: &str, data_dir: &str) -> Result<Self> {
+        Self::start(node_path, None, data_dir, DEFAULT_TIMEOUT, wrapper_script)
+    }
+
+    /// Longest wait for one answer, from the next request on.
+    pub fn set_timeout(&mut self, timeout: Duration) {
+        self.timeout = timeout.max(Duration::from_millis(1));
+    }
+
+    fn start(
+        node_path: &str,
+        user_source: Option<&str>,
+        data_dir: &str,
+        timeout: Duration,
+        wrapper_script: &str,
+    ) -> Result<Self> {
+        let data_dir = Path::new(data_dir);
         std::fs::create_dir_all(data_dir)
             .map_err(|e| sandbox_error(format!("data dir creation failed: {e}")))?;
-        let wrapper_path = std::path::Path::new(data_dir).join("lx_bridge_wrapper.js");
+        let wrapper_path = data_dir.join("lx_bridge_wrapper.js");
         std::fs::write(&wrapper_path, wrapper_script)
             .map_err(|e| sandbox_error(format!("wrapper write failed: {e}")))?;
+        let stderr_log = data_dir.join("lx_engine_stderr.log");
+        let stderr = std::fs::File::create(&stderr_log)
+            .map_err(|e| sandbox_error(format!("engine stderr log creation failed: {e}")))?;
+        // An absolute path, because the wrapper `require`s it: a bare or
+        // relative name is resolved as a module name and is never found.
+        let user_source = user_source
+            .map(std::path::absolute)
+            .transpose()
+            .map_err(|e| sandbox_error(format!("user source path failed: {e}")))?;
         let mut command = Command::new(node_path);
         command
             .arg("--permission")
+            // The entry point loads on its own; under `--permission` every
+            // other read is denied unless allowed here, so the user source is
+            // allowed and nothing else is.
+            .args(
+                user_source
+                    .iter()
+                    .map(|source| format!("--allow-fs-read={}", source.display())),
+            )
             .arg(&wrapper_path)
+            // The wrapper's one argument, which is how it finds the user source.
+            .args(user_source.iter())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        // No env inheritance: the child gets nothing from the parent.
+            .stderr(Stdio::from(stderr));
+        // No env inheritance: the child gets nothing from the parent, so the
+        // user source cannot arrive through the environment.
         command.env_clear();
         let mut child = command
             .spawn()
@@ -119,11 +262,34 @@ impl NodeJsEngine {
             .stdout
             .take()
             .ok_or_else(|| sandbox_error("engine stdout unavailable"))?;
+        // The reader thread owns stdout: a blocking `read_line` on the engine
+        // thread could not be given a deadline.
+        let (sender, answers) = mpsc::channel();
+        let reader = std::thread::Builder::new()
+            .name("lx-js-engine-reader".into())
+            .spawn(move || {
+                let mut stdout = BufReader::new(stdout);
+                while let Some(answer) = read_answer(&mut stdout) {
+                    let last = matches!(answer, Answer::TooLong);
+                    // A receiver that is gone means the engine was dropped.
+                    if sender.send(answer).is_err() || last {
+                        break;
+                    }
+                }
+            });
+        if let Err(e) = reader {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(sandbox_error(format!("engine reader thread failed: {e}")));
+        }
         Ok(Self {
-            child: Mutex::new(child),
-            stdin: Mutex::new(stdin),
-            stdout: BufReader::new(stdout),
+            child: Mutex::new(Some(child)),
+            stdin: Mutex::new(Some(stdin)),
+            answers: Mutex::new(answers),
             next_id: AtomicU64::new(1),
+            timeout: timeout.max(Duration::from_millis(1)),
+            stderr_log,
+            stopped: Mutex::new(None),
         })
     }
     fn next_id(&self) -> u64 {
@@ -133,21 +299,90 @@ impl NodeJsEngine {
         let mut line = serde_json::to_string(request)
             .map_err(|e| sandbox_error(format!("request serialize failed: {e}")))?;
         line.push('\n');
-        self.stdin
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        let mut stdin = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
+        let stdin = stdin
+            .as_mut()
+            .ok_or_else(|| sandbox_error("engine stdin unavailable"))?;
+        stdin
             .write_all(line.as_bytes())
             .map_err(|e| sandbox_error(format!("engine write failed: {e}")))
     }
     fn read_response(&mut self, expected_id: u64) -> Result<JsResponse> {
-        let mut line = String::new();
-        self.stdout
-            .read_line(&mut line)
-            .map_err(|e| sandbox_error(format!("engine read failed: {e}")))?;
-        if line.trim().is_empty() {
-            return Err(sandbox_error("engine closed the stream"));
+        let received = {
+            let answers = self.answers.lock().unwrap_or_else(|e| e.into_inner());
+            answers.recv_timeout(self.timeout)
+        };
+        let answer = match received {
+            Ok(answer) => answer,
+            Err(RecvTimeoutError::Timeout) => {
+                // A late answer would be read as the next request's, so the
+                // engine cannot serve after this.
+                self.stop("a request timed out");
+                return Err(Error::Timeout);
+            }
+            Err(RecvTimeoutError::Disconnected) => return Err(self.closed()),
+        };
+        match answer {
+            Answer::Line(line) => parse_response_line(&line, expected_id),
+            Answer::TooLong => {
+                self.stop("an answer was longer than the engine reads");
+                Err(response_contract_error(format!(
+                    "engine answer is longer than the {MAX_ANSWER_BYTES} byte limit"
+                )))
+            }
         }
-        parse_response_line(&line, expected_id)
+    }
+    /// The failure for a child whose output ended without an answer. The
+    /// child can no longer answer, so it is stopped here.
+    fn closed(&mut self) -> Error {
+        let status = self.exit_status();
+        self.stop("the engine process is gone");
+        sandbox_error(closed_message(status, &self.stderr_tail()))
+    }
+    /// The child's exit status once it has one, or `None` if it is still
+    /// running [`EXIT_GRACE`] after closing its output.
+    fn exit_status(&mut self) -> Option<ExitStatus> {
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        let child = child.as_mut()?;
+        let deadline = Instant::now() + EXIT_GRACE;
+        loop {
+            match child.try_wait() {
+                Ok(status) => match status {
+                    Some(status) => return Some(status),
+                    None if Instant::now() >= deadline => return None,
+                    None => std::thread::sleep(Duration::from_millis(5)),
+                },
+                Err(_) => return None,
+            }
+        }
+    }
+    /// The last [`STDERR_TAIL_BYTES`] of the child's stderr.
+    fn stderr_tail(&self) -> String {
+        let Ok(mut file) = std::fs::File::open(&self.stderr_log) else {
+            return String::new();
+        };
+        let size = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+        if file
+            .seek(SeekFrom::Start(size.saturating_sub(STDERR_TAIL_BYTES)))
+            .is_err()
+        {
+            return String::new();
+        }
+        let mut bytes = Vec::new();
+        if file.read_to_end(&mut bytes).is_err() {
+            return String::new();
+        }
+        String::from_utf8_lossy(&bytes).trim().to_string()
+    }
+    /// End the child and make every later call fail at once.
+    fn stop(&self, reason: &'static str) {
+        *self.stopped.lock().unwrap_or_else(|e| e.into_inner()) = Some(reason);
+        if let Some(mut child) = self.child.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        // Dropping stdin closes the pipe.
+        *self.stdin.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 
@@ -170,10 +405,7 @@ fn parse_response_line(line: &str, expected_id: u64) -> Result<JsResponse> {
 
 impl Drop for NodeJsEngine {
     fn drop(&mut self) {
-        if let Ok(mut child) = self.child.lock() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        self.stop("the engine was dropped");
     }
 }
 
@@ -183,8 +415,19 @@ impl Drop for NodeJsEngine {
 /// `search(keyword, page, limit)` on its exports.
 pub const WRAPPER_SCRIPT: &str = r#"// lx-bridge wrapper (generated)
 const readline = require("readline");
-const userSource = require(process.env.LX_USER_SOURCE || process.argv[2]);
+// The user source is the wrapper's one argument, which is how the engine
+// passes it: the child inherits no environment variable, so `LX_USER_SOURCE`
+// only matters for a wrapper started by hand.
+const userSourcePath = process.env.LX_USER_SOURCE || process.argv[2];
+if (!userSourcePath) {
+  process.stderr.write("lx-bridge wrapper: no user source. Pass its path as the argument after the wrapper (NodeJsEngine::spawn_with_source does).\n");
+  process.exit(2);
+}
+const userSource = require(userSourcePath);
 const rl = readline.createInterface({ input: process.stdin });
+// The host closing its end of the pipe is the host going away: a script
+// that keeps a timer running must not outlive it as an orphan.
+rl.on("close", () => process.exit(0));
 rl.on("line", async (line) => {
   let request;
   try {
@@ -221,6 +464,11 @@ rl.on("line", async (line) => {
 impl NodeJsEngine {
     /// One round-trip: write the request, read the matching response.
     fn round_trip(&mut self, cmd: &str, params: Value, label: &str) -> Result<Value> {
+        if let Some(reason) = *self.stopped.lock().unwrap_or_else(|e| e.into_inner()) {
+            return Err(sandbox_error(format!(
+                "engine was stopped: {reason}; start a new engine"
+            )));
+        }
         let id = self.next_id();
         let request = JsRequest {
             id,
@@ -268,6 +516,7 @@ impl NodeJsEngine {
 mod tests {
     use super::*;
     use crate::ErrorCategory;
+    use std::io::Cursor;
 
     #[test]
     fn wrapper_script_handles_all_commands() {
@@ -276,7 +525,19 @@ mod tests {
         }
         assert!(WRAPPER_SCRIPT.contains("readline"));
         assert!(WRAPPER_SCRIPT.contains("JSON.stringify"));
+        // The user source is the wrapper's argument, and a wrapper started
+        // without one says so instead of failing inside `require`.
+        assert!(WRAPPER_SCRIPT.contains("process.argv[2]"));
+        assert!(WRAPPER_SCRIPT.contains("no user source"));
     }
+    /// Hosts share one engine across threads and move it between them: the
+    /// reader thread and the channel must not cost `NodeJsEngine` either.
+    #[test]
+    fn the_engine_stays_send_and_sync() {
+        fn assert_send_and_sync<T: Send + Sync>() {}
+        assert_send_and_sync::<NodeJsEngine>();
+    }
+
     #[test]
     fn protocol_version_is_bumped_on_breaking_changes() {
         // The envelope contract lives in lx_js.rs; keep the two in sync.
@@ -392,5 +653,298 @@ mod tests {
         let response = parse_response_line(line, 2).expect("in-order response");
         assert_eq!(response.id, 2);
         assert!(response.ok);
+    }
+
+    // ---- Answer reading and the text of a dead child, without a child ----
+
+    /// One answer per line, a last line without a newline included, the end
+    /// of the output reported as `None`.
+    #[test]
+    fn answers_are_read_one_line_at_a_time() {
+        let mut reader = Cursor::new(b"{\"id\":1}\n{\"id\":2}");
+        assert_eq!(
+            read_answer(&mut reader),
+            Some(Answer::Line("{\"id\":1}\n".to_owned()))
+        );
+        assert_eq!(
+            read_answer(&mut reader),
+            Some(Answer::Line("{\"id\":2}".to_owned()))
+        );
+        assert!(read_answer(&mut reader).is_none());
+        let mut empty = Cursor::new(b"");
+        assert!(read_answer(&mut empty).is_none());
+    }
+
+    /// A line past the limit is cut off and reported, never buffered whole.
+    #[test]
+    fn an_answer_past_the_limit_is_not_buffered() {
+        let mut bytes = vec![b'x'; MAX_ANSWER_BYTES as usize + 8];
+        bytes.push(b'\n');
+        let mut reader = Cursor::new(bytes);
+        assert!(matches!(read_answer(&mut reader), Some(Answer::TooLong)));
+    }
+
+    #[test]
+    fn a_dead_child_is_reported_with_its_exit_status_and_stderr_tail() {
+        assert_eq!(closed_message(None, ""), "engine closed the stream");
+        assert_eq!(
+            closed_message(None, "wrapper: boom\n"),
+            "engine closed the stream: wrapper: boom"
+        );
+    }
+
+    /// `ExitStatus` is built from the platform's raw wait status, so the
+    /// status half of the text is pinned where that status is known.
+    #[cfg(unix)]
+    #[test]
+    fn a_dead_child_is_reported_with_its_exit_status() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let status = ExitStatus::from_raw(7 << 8);
+        assert_eq!(
+            closed_message(Some(status), "bye"),
+            "engine closed the stream (exit status: 7): bye"
+        );
+    }
+}
+
+/// The engine against a real `node`, when there is one on `PATH`. Each test
+/// skips where there is not.
+#[cfg(test)]
+mod node_tests {
+    use super::*;
+    use crate::ErrorCategory;
+
+    /// `node` on `PATH`, or `None` where there is nothing to drive these tests.
+    fn node_path() -> Option<PathBuf> {
+        let path = std::env::var_os("PATH")?;
+        std::env::split_paths(&path)
+            .flat_map(|dir| [dir.join("node"), dir.join("node.exe")])
+            .find(|candidate| candidate.is_file())
+    }
+
+    /// A user source in the shape the shipped wrapper calls.
+    const USER_SOURCE: &str = r#"
+const fs = require("fs");
+const path = require("path");
+exports.musicUrl = async (songId, quality) => {
+  if (quality === "hang") return new Promise(() => {});
+  if (quality === "fail") throw new Error("vip required");
+  return "https://cdn.test/" + songId + "-" + quality + ".mp3";
+};
+exports.lyric = async (songId) => "[00:00.00]hello " + songId;
+exports.search = async (keyword, page, limit) => {
+  let outside;
+  try {
+    // A file that exists and is not the user source: the engine's own log
+    // next to the wrapper.
+    fs.readFileSync(path.join(path.dirname(process.argv[1]), "lx_engine_stderr.log"));
+    outside = "read";
+  } catch (error) {
+    outside = "denied: " + String(error.code || error.message);
+  }
+  return { keyword, page, limit, env: Object.keys(process.env), outside };
+};
+"#;
+
+    /// Answers one request with a lyric, prints to stderr, exits with 7.
+    const ONE_ANSWER_WRAPPER: &str = r#"
+process.stdin.setEncoding("utf8");
+let buffered = "";
+process.stdin.on("data", (chunk) => {
+  buffered += chunk;
+  const end = buffered.indexOf("\n");
+  if (end < 0) return;
+  const request = JSON.parse(buffered.slice(0, end));
+  process.stdout.write(JSON.stringify({ id: request.id, ok: true, result: { lyric: "one answer" } }) + "\n");
+  process.stderr.write("wrapper: leaving\n");
+  process.exit(7);
+});
+"#;
+
+    /// One temp directory per test: the wrapper and the stderr log of one
+    /// engine never meet another test's.
+    struct Sandbox {
+        dir: PathBuf,
+    }
+    impl Sandbox {
+        fn new(tag: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.subsec_nanos() as u64)
+                .unwrap_or(0);
+            let dir = std::env::temp_dir().join(format!(
+                "musid-dli-lx-{tag}-{}-{}",
+                std::process::id(),
+                (nanos << 8) ^ COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self { dir }
+        }
+        fn path(&self) -> String {
+            self.dir.to_string_lossy().into_owned()
+        }
+        fn write(&self, name: &str, text: &str) -> String {
+            let file = self.dir.join(name);
+            std::fs::write(&file, text).unwrap();
+            file.to_string_lossy().into_owned()
+        }
+    }
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn engine_on(node: &str, sandbox: &Sandbox, user_source: &str) -> NodeJsEngine {
+        NodeJsEngine::spawn_with_source(node, user_source, &sandbox.path()).unwrap()
+    }
+
+    #[test]
+    fn the_shipped_wrapper_runs_one_user_source_inside_the_sandbox() {
+        let Some(node) = node_path() else {
+            eprintln!("skipping: node is not on PATH");
+            return;
+        };
+        let node = node.to_string_lossy().into_owned();
+        let sandbox = Sandbox::new("run");
+        let user_source = sandbox.write("user_source.js", USER_SOURCE);
+        let mut engine = engine_on(&node, &sandbox, &user_source);
+
+        assert_eq!(
+            engine.music_url("song", "320k").unwrap(),
+            "https://cdn.test/song-320k.mp3"
+        );
+        assert_eq!(engine.lyric("song").unwrap(), "[00:00.00]hello song");
+        let failure = engine.music_url("song", "fail").unwrap_err();
+        assert_eq!(failure.category(), ErrorCategory::ProviderInternal);
+        assert_eq!(failure.detail(), Some("musicUrl: vip required"));
+
+        let result = engine.search("晴天", 1, 20).unwrap();
+        assert_eq!(result["keyword"], "晴天");
+        assert_eq!(result["page"], 1);
+        // The two sandbox claims, answered by the script itself: it
+        // inherited nothing from the parent's environment, and the only
+        // file it may read is itself.
+        assert_eq!(result["env"], json!([]), "{result}");
+        assert!(
+            result["outside"]
+                .as_str()
+                .is_some_and(|outside| outside.starts_with("denied:")),
+            "{result}"
+        );
+    }
+
+    #[test]
+    fn a_handler_that_never_answers_times_out_and_stops_the_engine() {
+        let Some(node) = node_path() else {
+            eprintln!("skipping: node is not on PATH");
+            return;
+        };
+        let node = node.to_string_lossy().into_owned();
+        let sandbox = Sandbox::new("hang");
+        let user_source = sandbox.write("user_source.js", USER_SOURCE);
+        let mut engine = engine_on(&node, &sandbox, &user_source);
+        engine.set_timeout(Duration::from_millis(300));
+
+        let started = Instant::now();
+        let error = engine.music_url("song", "hang").unwrap_err();
+        let waited = started.elapsed();
+        assert!(matches!(error, Error::Timeout), "{error:?}");
+        assert!(
+            waited >= Duration::from_millis(300) && waited < Duration::from_secs(10),
+            "waited {waited:?}"
+        );
+
+        // The engine cannot serve a later request: this answer would arrive
+        // late and be read as that request's.
+        let later = engine.lyric("song").unwrap_err();
+        assert_eq!(later.category(), ErrorCategory::ProviderInternal);
+        assert_eq!(
+            later.detail(),
+            Some("engine was stopped: a request timed out; start a new engine")
+        );
+        assert!(
+            engine.child.lock().unwrap().is_none(),
+            "the child must be gone"
+        );
+        assert!(engine.stdin.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn the_shipped_wrapper_without_a_user_source_says_why_it_exits() {
+        let Some(node) = node_path() else {
+            eprintln!("skipping: node is not on PATH");
+            return;
+        };
+        let node = node.to_string_lossy().into_owned();
+        let sandbox = Sandbox::new("nosource");
+        let mut engine = NodeJsEngine::spawn(&node, WRAPPER_SCRIPT, &sandbox.path()).unwrap();
+
+        let error = engine.music_url("song", "320k").unwrap_err();
+        assert_eq!(error.category(), ErrorCategory::ProviderInternal);
+        assert_eq!(
+            error.detail(),
+            Some(
+                "engine closed the stream (exit status: 2): lx-bridge wrapper: no user source. Pass its path as the argument after the wrapper (NodeJsEngine::spawn_with_source does)."
+            )
+        );
+    }
+
+    /// The shipped wrapper leaves with the host: once the host's end of the
+    /// pipe is closed, the child is gone even though nothing killed it.
+    #[cfg(unix)]
+    #[test]
+    fn the_child_exits_when_the_host_closes_its_end_of_the_pipe() {
+        let Some(node) = node_path() else {
+            eprintln!("skipping: node is not on PATH");
+            return;
+        };
+        let node = node.to_string_lossy().into_owned();
+        let sandbox = Sandbox::new("pipe");
+        let user_source = sandbox.write("user_source.js", USER_SOURCE);
+        let mut engine = engine_on(&node, &sandbox, &user_source);
+        assert_eq!(engine.lyric("song").unwrap(), "[00:00.00]hello song");
+        // `try_wait` is also what reaps the child, so a process that has
+        // exited counts as gone.
+        let exited = |engine: &mut NodeJsEngine| {
+            engine
+                .child
+                .lock()
+                .unwrap()
+                .as_mut()
+                .is_some_and(|child| child.try_wait().is_ok_and(|status| status.is_some()))
+        };
+        assert!(!exited(&mut engine));
+
+        *engine.stdin.lock().unwrap() = None;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !exited(&mut engine) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(exited(&mut engine), "the child outlived the closed pipe");
+    }
+
+    #[test]
+    fn an_engine_that_exits_between_requests_is_reported_with_its_exit_status() {
+        let Some(node) = node_path() else {
+            eprintln!("skipping: node is not on PATH");
+            return;
+        };
+        let node = node.to_string_lossy().into_owned();
+        let sandbox = Sandbox::new("exits");
+        let mut engine = NodeJsEngine::spawn(&node, ONE_ANSWER_WRAPPER, &sandbox.path()).unwrap();
+
+        assert_eq!(engine.lyric("song").unwrap(), "one answer");
+        let error = engine.lyric("song").unwrap_err();
+        assert_eq!(
+            error.detail(),
+            Some("engine closed the stream (exit status: 7): wrapper: leaving")
+        );
+        let later = engine.lyric("song").unwrap_err();
+        assert_eq!(
+            later.detail(),
+            Some("engine was stopped: the engine process is gone; start a new engine")
+        );
     }
 }
