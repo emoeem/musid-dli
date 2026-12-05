@@ -1183,6 +1183,22 @@ mod tests {
         assert!(decode_signed_body(b"not json").is_err());
     }
 
+    /// The gzip body goes through the crate's bounded reader: a body that
+    /// expands past the decompression limit is an InvalidResponse error
+    /// that names the limit.
+    #[test]
+    fn a_gzip_body_past_the_decompression_limit_is_refused() {
+        let error = decode_signed_body(&crate::inflate::test_support::gz_of_zeros(16))
+            .expect_err("16 MiB of zeros is past the limit");
+        assert!(matches!(error, Error::InvalidResponse { .. }), "{error:?}");
+        assert!(
+            error.to_string().contains(
+                "gzip decode failed: decompressed payload exceeds the 8388608 byte limit"
+            ),
+            "{error}"
+        );
+    }
+
     #[test]
     fn parses_track_payload_and_rates() {
         // Upstream song.rs:218-242 inline vector, with `TSID` spelling.

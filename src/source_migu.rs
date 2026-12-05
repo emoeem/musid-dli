@@ -2473,6 +2473,24 @@ mod tests {
         let value = decrypt_strategy_response(payload.as_bytes()).unwrap();
         assert_eq!(value["data"]["url"].as_str(), Some("http://cdn/x.mp3"));
     }
+    /// Every container inflate is bounded: a stream that expands past the
+    /// crate's decompression limit decodes to nothing, like a broken one.
+    #[test]
+    fn a_container_past_the_decompression_limit_decodes_to_nothing() {
+        use crate::inflate::test_support::{gz_of_zeros, zlib_of_zeros};
+        assert!(
+            read_compressed(ZlibDecoder::new(&zlib_of_zeros(16)[..])).is_none(),
+            "16 MiB of zeros is past the limit"
+        );
+        assert!(read_compressed(GzDecoder::new(&gz_of_zeros(16)[..])).is_none());
+        // A stream under the limit still decodes whole.
+        assert_eq!(
+            read_compressed(ZlibDecoder::new(&zlib_of_zeros(1)[..]))
+                .unwrap()
+                .len(),
+            1024 * 1024
+        );
+    }
     #[test]
     fn decrypts_mrc_containers() {
         let plaintext = "[1000,500]你(1000,250)好(1250,250)\n";

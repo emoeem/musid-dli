@@ -2245,6 +2245,24 @@ mod tests {
         assert_eq!(decrypt_krc(&fixture).unwrap(), plaintext);
         assert!(decrypt_krc(b"no-magic-here").is_err());
     }
+    /// The KRC inflate is bounded: a payload that expands past the crate's
+    /// decompression limit is refused as an error, not held in memory.
+    #[test]
+    fn a_krc_payload_past_the_decompression_limit_is_refused() {
+        let compressed = crate::inflate::test_support::zlib_of_zeros(16);
+        let mut fixture = KRC_MAGIC.to_vec();
+        fixture.extend(
+            compressed
+                .iter()
+                .enumerate()
+                .map(|(index, byte)| byte ^ KRC_XOR_KEY[index % KRC_XOR_KEY.len()]),
+        );
+        let error = decrypt_krc(&fixture).expect_err("16 MiB of zeros is past the limit");
+        assert_eq!(
+            error.to_string(),
+            "provider kugou failed: KRC zlib decode failed: decompressed payload exceeds the 8388608 byte limit"
+        );
+    }
     #[test]
     fn splits_krc_bodies_into_text_and_word_tags() {
         let (text, tags) = split_krc_body("<0,600,0>你<600,600,0>好&nbsp;");

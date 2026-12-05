@@ -45,8 +45,39 @@ pub(crate) fn read_bounded(reader: impl Read) -> Result<Vec<u8>, InflateError> {
     Ok(decoded)
 }
 
+/// Compressed payloads for the tests of every decompression site.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use flate2::{Compression, write::GzEncoder, write::ZlibEncoder};
+    use std::io::Write;
+
+    /// A zlib stream of `megabytes` zero bytes, written in 1 MiB steps so a
+    /// test never holds the plain size. At the fast level deflate expands it
+    /// about 220-fold, so 64 MiB arrive as roughly 300 KiB.
+    pub fn zlib_of_zeros(megabytes: usize) -> Vec<u8> {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        zeros(&mut encoder, megabytes);
+        encoder.finish().unwrap()
+    }
+
+    /// The same stream in a gzip frame.
+    pub fn gz_of_zeros(megabytes: usize) -> Vec<u8> {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        zeros(&mut encoder, megabytes);
+        encoder.finish().unwrap()
+    }
+
+    fn zeros(encoder: &mut impl Write, megabytes: usize) {
+        let block = [0u8; 1024 * 1024];
+        for _ in 0..megabytes {
+            encoder.write_all(&block).unwrap();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::test_support::zlib_of_zeros;
     use super::*;
     use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
     use std::io::Write;
@@ -54,18 +85,6 @@ mod tests {
     fn zlib_of(bytes: &[u8]) -> Vec<u8> {
         let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
         encoder.write_all(bytes).unwrap();
-        encoder.finish().unwrap()
-    }
-
-    /// A zlib stream of `megabytes` zero bytes, written in 1 MiB steps so the
-    /// test never holds the plain size. At the fast level deflate expands it
-    /// about 220-fold, so 64 MiB arrive as roughly 300 KiB.
-    fn zlib_of_zeros(megabytes: usize) -> Vec<u8> {
-        let block = [0u8; 1024 * 1024];
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
-        for _ in 0..megabytes {
-            encoder.write_all(&block).unwrap();
-        }
         encoder.finish().unwrap()
     }
 

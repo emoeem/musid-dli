@@ -2379,6 +2379,17 @@ mod tests {
         let decoded = decode_lyric_body(&compressed).unwrap();
         assert_eq!(decoded, payload);
     }
+    /// The lyric inflate is bounded: a body that expands past the crate's
+    /// decompression limit is refused as an error, not held in memory.
+    #[test]
+    fn a_lyric_body_past_the_decompression_limit_is_refused() {
+        let error = inflate_lyric_body(&crate::inflate::test_support::zlib_of_zeros(16))
+            .expect_err("16 MiB of zeros is past the limit");
+        assert_eq!(
+            error.to_string(),
+            "provider kuwo failed: lyric zlib decompress failed: decompressed payload exceeds the 8388608 byte limit"
+        );
+    }
     #[test]
     fn kuwo_web_secret_matches_reference_vectors() {
         assert_eq!(build_secret("abc123", 12345678), "4232e893231400bc614e");
