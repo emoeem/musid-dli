@@ -368,6 +368,18 @@ unchanged (the registered deviation stays) and applies the upstream rule
 only to the newly reachable mobile-exhaustion fallback arm above; the §8
 register row stays until a live smoke adjudicates the lossless claim.
 
+Review change (2026-12-05, 100x-judge finding F9): the tier report of a web
+primary now follows the address and nothing else (`web_url_tier` in
+`source_kuwo.rs`). A `.flac` or `.wav` path reports `Lossless` and that
+format; an `.mp3`, `.aac`, `.m4a`, `.ogg` or `.opus` path reports the
+format with `quality: Unknown` (the answer names no bitrate); any other
+address reports `Unknown`/`Unknown`. Neither the requested tier (the
+registered deviation above) nor upstream's fixed `High320`/mp3 is written
+any more, because both state something the answer does not say. The web
+candidate in the structured slot keeps `quality: None`. A live smoke with
+a lossless-entitled session is still what adjudicates the lossless claim
+itself.
+
 ## §3 Slice s2: Track semantics (landed 2026-11-19, gate feature `track-conversions`; §3.1 adapter code stays host-side by design)
 
 ### §3.1 `SongInfo` / `Track` conversion (host-side adapter spec)

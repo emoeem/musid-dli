@@ -13,6 +13,7 @@
 //! rejected, never handed out. Every playlist endpoint hardcodes
 //! `loginUid=0&loginSid=0` upstream, so user playlists have no reference and
 //! stay Unsupported.
+use crate::inflate::read_bounded;
 use crate::{
     Error, ErrorDetail, Result,
     lrc::parse_lrc,
@@ -39,7 +40,11 @@ use flate2::read::ZlibDecoder;
 use md5::Digest;
 use regex::Regex;
 use serde_json::Value;
-use std::{collections::BTreeMap, collections::HashSet, io::Read, sync::OnceLock, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::OnceLock,
+    time::Duration,
+};
 
 const ID: &str = "kuwo";
 const UA_MOBILE: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
@@ -375,12 +380,8 @@ fn inflate_lyric_body(raw: &[u8]) -> Result<Vec<u8>> {
         Some(position) => &raw[position + 4..],
         None => raw,
     };
-    let mut decoder = ZlibDecoder::new(compressed);
-    let mut decompressed = Vec::new();
-    decoder
-        .read_to_end(&mut decompressed)
-        .map_err(|e| perr(format!("lyric zlib decompress failed: {e}")))?;
-    Ok(decompressed)
+    read_bounded(ZlibDecoder::new(compressed))
+        .map_err(|e| perr(format!("lyric zlib decompress failed: {e}")))
 }
 
 /// Decode the plain lyric body: skip the `tp=content` header, zlib-inflate,
@@ -932,6 +933,34 @@ fn parse_web_play_url(body: &str) -> Result<String> {
         .filter(|url| is_http_url(url))
         .map(str::to_owned)
         .ok_or(Error::NotFound)
+}
+
+/// What a web play URL says about the tier it serves, as `(quality, format)`.
+///
+/// The web API declares no tier field: `parse_web_play_url` reads `code` and
+/// `data.url`, and no live capture of the answer shows anything else
+/// (`tests/fixtures/kuwo/README.md`). The address is therefore the only
+/// evidence in it. A `.flac` or `.wav` path is a lossless file, an `.mp3`
+/// path names the container but not the bitrate, and anything else declares
+/// nothing: the requested tier is never written in place of a declared one,
+/// because without a lossless-entitled session the same address can serve
+/// 320k or 128k audio.
+fn web_url_tier(web_url: &str) -> (StreamQuality, AudioFormat) {
+    let path = web_url.split(['?', '#']).next().unwrap_or(web_url);
+    let extension = path
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "flac" => (StreamQuality::Lossless, AudioFormat::Flac),
+        "wav" => (StreamQuality::Lossless, AudioFormat::Wav),
+        "mp3" => (StreamQuality::Unknown, AudioFormat::Mp3),
+        "aac" => (StreamQuality::Unknown, AudioFormat::Aac),
+        "m4a" => (StreamQuality::Unknown, AudioFormat::M4a),
+        "ogg" => (StreamQuality::Unknown, AudioFormat::Ogg),
+        "opus" => (StreamQuality::Unknown, AudioFormat::Opus),
+        _ => (StreamQuality::Unknown, AudioFormat::Unknown),
+    }
 }
 
 // ── Cover parsing (ports of kw/url.rs:92-137) ───────────────────────────
@@ -1982,9 +2011,11 @@ impl StreamResolver for KuwoProvider {
         // requests resolve on the web endpoint and every other tier resolves
         // on the mobile ladder. The web URL also carries the resolve itself
         // when every mobile tier fails ("网页直链既做候选地址，也在移动端失败
-        // 时兜底"); the web API declares no tier, so that fallback reports
-        // High/Mp3 like upstream (kw/url.rs:244-247) instead of the
-        // registered pre-M3 lossless report (§2.7).
+        // 时兜底"). The web API declares no tier, so a web primary reports
+        // what its own address declares (`web_url_tier`) and nothing more:
+        // upstream writes High/Mp3 there (kw/url.rs:244-247) and the earlier
+        // musid report wrote the requested tier (§2.7), neither of which the
+        // answer says.
         let (web, mobile) = futures::join!(
             self.fetch_web_url(&track.id.id),
             self.fetch_mobile_url_ladder(&track.id.id, options.quality),
@@ -2000,10 +2031,11 @@ impl StreamResolver for KuwoProvider {
                     // The web URL wins the lossless primary; the mobile tier
                     // URL becomes the structured candidate with the tier it
                     // actually serves and the okhttp UA its CDN requires.
+                    let (quality, format) = web_url_tier(&web_url);
                     return Ok(StreamInfo {
                         url: web_url,
-                        quality: StreamQuality::Lossless,
-                        format: AudioFormat::Flac,
+                        quality,
+                        format,
                         duration: track.duration,
                         expires_at_unix: None,
                         content_length: None,
@@ -2052,18 +2084,11 @@ impl StreamResolver for KuwoProvider {
                 let Some(web_url) = web_url else {
                     return Err(mobile_error);
                 };
+                let (quality, format) = web_url_tier(&web_url);
                 Ok(StreamInfo {
                     url: web_url,
-                    quality: if wants_lossless {
-                        StreamQuality::Lossless
-                    } else {
-                        StreamQuality::High
-                    },
-                    format: if wants_lossless {
-                        AudioFormat::Flac
-                    } else {
-                        AudioFormat::Mp3
-                    },
+                    quality,
+                    format,
                     duration: track.duration,
                     expires_at_unix: None,
                     content_length: None,
@@ -3648,13 +3673,72 @@ mod tests {
             .resolve(&sample_track(), &ResolveOptions::default())
             .await
             .expect("the web URL carries the resolve when every tier placeholder-fails");
-        // New reachable path (voicefox parity): web primary, reported High/Mp3
-        // because the web API declares no tier (kw/url.rs:244-247).
+        // New reachable path (voicefox parity): web primary. The address
+        // names an MP3 container and no bitrate, so that is all it reports
+        // (upstream writes High/Mp3 for a tier the web API never declares).
         assert_eq!(info.url, "http://kw-web.kuwo.cn/y.mp3");
-        assert_eq!(info.quality, StreamQuality::High);
+        assert_eq!(info.quality, StreamQuality::Unknown);
         assert_eq!(info.format, AudioFormat::Mp3);
         assert!(info.fallback_endpoints.is_empty());
         assert_eq!(mock.recorded().len(), 3, "web + both mobile tiers");
+    }
+
+    /// A lossless request whose web answer carries no tier evidence must not
+    /// come back labelled Lossless: the label would then be the request, not
+    /// the answer, and a host would show a tier the audio may not have.
+    #[tokio::test]
+    async fn resolve_lossless_web_primary_claims_only_what_the_address_declares() {
+        let mock = Arc::new(MockTransport::script([
+            Ok(mock_json(
+                200,
+                r#"{"code":200,"data":{"url":"http://kw-web.kuwo.cn/stream/228908"}}"#,
+            )),
+            Ok(mock_json(
+                200,
+                r#"{"code":200,"data":{"rid":"228908","duration":232,"bitrate":320,"url":"http://kw-bj.kuwo.cn/x.mp3"}}"#,
+            )),
+        ]));
+        let provider = mock_provider(&mock);
+        let options = ResolveOptions {
+            quality: StreamQuality::Lossless,
+        };
+        let info = provider
+            .resolve(&sample_track(), &options)
+            .await
+            .expect("web + mobile both resolve");
+        assert_eq!(info.url, "http://kw-web.kuwo.cn/stream/228908");
+        assert_eq!(info.quality, StreamQuality::Unknown);
+        assert_eq!(info.format, AudioFormat::Unknown);
+        // The candidate keeps the tier it can prove.
+        assert_eq!(
+            info.fallback_endpoints[0].quality,
+            Some(StreamQuality::High)
+        );
+    }
+
+    #[test]
+    fn web_url_tier_reads_the_address_and_nothing_else() {
+        let unknown = (StreamQuality::Unknown, AudioFormat::Unknown);
+        assert_eq!(
+            web_url_tier("http://kw-web.kuwo.cn/y.flac"),
+            (StreamQuality::Lossless, AudioFormat::Flac)
+        );
+        // Query and fragment are not part of the path; case does not matter.
+        assert_eq!(
+            web_url_tier("http://kw-web.kuwo.cn/a/b.FLAC?sign=VALUE#x"),
+            (StreamQuality::Lossless, AudioFormat::Flac)
+        );
+        assert_eq!(
+            web_url_tier("http://kw-web.kuwo.cn/y.mp3"),
+            (StreamQuality::Unknown, AudioFormat::Mp3)
+        );
+        assert_eq!(web_url_tier("http://kw-web.kuwo.cn/stream/228908"), unknown);
+        assert_eq!(web_url_tier("http://kw-web.kuwo.cn/a.b/stream"), unknown);
+        assert_eq!(
+            web_url_tier("http://kw-web.kuwo.cn/y.bin?format=flac"),
+            unknown,
+            "a query parameter is not evidence"
+        );
     }
 
     #[tokio::test]
