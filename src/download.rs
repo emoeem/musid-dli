@@ -1776,12 +1776,14 @@ mod tests {
         assert_eq!(USER_AGENT, concat!("musid-dli/", env!("CARGO_PKG_VERSION")));
     }
 
-    /// One answer per status in the whole crate: a status is resent by the
-    /// download engine exactly when the transport classifiers resend it, and
-    /// it means "provider down" exactly when it is transient but not 429.
+    /// One answer per status in the whole crate, for every value a status can
+    /// hold: a status is resent by the download engine exactly when the
+    /// transport classifiers resend it, the typed transport bridge keeps a
+    /// retryable class for exactly those, and it means "provider down"
+    /// exactly when it is transient but not 429.
     #[test]
     fn http_status_retry_and_category_agree_with_the_shared_classifier() {
-        for status in 100..=599u16 {
+        for status in 0..=u16::MAX {
             let error = DownloadError::Http { status };
             let transient = crate::retry::is_transient_status(status);
             assert_eq!(error.is_retryable(), transient, "status {status}");
@@ -1789,6 +1791,13 @@ mod tests {
                 crate::retry::classify_http(status, 0, 1) == crate::retry::StepOutcome::Retry,
                 transient,
                 "status {status}"
+            );
+            let bridged = crate::transport::TransportError::Status(format!("HTTP {status}"))
+                .into_error("fixture", "fixture request");
+            assert_eq!(
+                bridged.is_retryable(),
+                transient,
+                "status {status} through TransportError::into_error"
             );
             assert_eq!(
                 error.category() == ErrorCategory::Unavailable,
