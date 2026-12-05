@@ -490,7 +490,12 @@ fn format_type_matches(format: &Value, quality: StreamQuality) -> bool {
 /// tier above it. A higher tier is served only when nothing lower exists,
 /// and `StreamInfo::quality` reports what was served either way. `None`
 /// when no format names a tier on the table.
+///
+/// The request is heard the way [`format_type_matches`] hears it, through
+/// [`requested_tier`]: `Unknown` sorts above every real tier, so compared
+/// raw it would stand in with the highest tier on the resource.
 fn substitute_index(formats: &[Value], requested: StreamQuality) -> Option<usize> {
+    let requested = requested_tier(requested);
     let mut below: Option<(usize, StreamQuality)> = None;
     let mut above: Option<(usize, StreamQuality)> = None;
     for (index, format) in formats.iter().enumerate() {
@@ -1566,7 +1571,7 @@ impl StreamResolver for MiguProvider {
         let serving = formats
             .iter()
             .position(|format| format_type_matches(format, options.quality))
-            .or_else(|| substitute_index(formats, requested_tier(options.quality)))
+            .or_else(|| substitute_index(formats, options.quality))
             .ok_or(Error::NotFound)?;
         let mut ordered: Vec<usize> = vec![serving];
         ordered.extend((0..formats.len()).filter(|index| *index != serving));
@@ -2340,6 +2345,10 @@ mod tests {
         assert_eq!(substitute_index(&formats, StreamQuality::High), Some(2));
         assert_eq!(substitute_index(&formats, StreamQuality::Lossless), Some(0));
         assert_eq!(substitute_index(&formats, StreamQuality::Low), Some(1));
+        // Standard and Unknown are heard as a low request. Unknown sorts
+        // above every real tier, so compared raw it would take SQ here.
+        assert_eq!(substitute_index(&formats, StreamQuality::Standard), Some(1));
+        assert_eq!(substitute_index(&formats, StreamQuality::Unknown), Some(1));
         // Nothing at or below PQ: a low request takes HQ, the lowest above.
         assert_eq!(
             substitute_index(
@@ -2357,6 +2366,58 @@ mod tests {
             "no format on the table: nothing to stand in"
         );
         assert_eq!(substitute_index(&[], StreamQuality::High), None);
+    }
+
+    /// The stand-in rule over its whole model: every subset of the table's
+    /// four tiers, in either order, against every request. The rule is
+    /// written once more here as a comparison of ranks, and the real
+    /// function must agree with it on every case.
+    #[test]
+    fn every_tier_subset_stands_in_by_the_one_rule() {
+        use StreamQuality::{HiRes, High, Lossless, Low, Standard, Unknown};
+        const TABLE: [(&str, StreamQuality); 4] =
+            [("PQ", Low), ("HQ", High), ("SQ", Lossless), ("ZQ", HiRes)];
+        let rank = |tier| match tier {
+            Low => 0,
+            Standard => 1,
+            High => 2,
+            Lossless => 3,
+            HiRes => 4,
+            Unknown => 5,
+        };
+        for mask in 0..1 << TABLE.len() {
+            let listed: Vec<Value> = TABLE
+                .iter()
+                .enumerate()
+                .filter(|(bit, _)| mask & (1 << bit) != 0)
+                .map(|(bit, (format_type, _))| {
+                    json!({"formatType": format_type, "url": format!("http://x/{bit}")})
+                })
+                .collect();
+            let mut reversed = listed.clone();
+            reversed.reverse();
+            for formats in [&listed, &reversed] {
+                for requested in [Low, Standard, High, Lossless, HiRes, Unknown] {
+                    // Every node is on the table, so the tier of each one is known.
+                    let tier_at = |index: usize| format_tier(&formats[index]).unwrap();
+                    let want = rank(requested_tier(requested));
+                    let expected = (0..formats.len())
+                        .filter(|&index| rank(tier_at(index)) <= want)
+                        .max_by_key(|&index| rank(tier_at(index)))
+                        .or_else(|| {
+                            (0..formats.len())
+                                .filter(|&index| rank(tier_at(index)) > want)
+                                .min_by_key(|&index| rank(tier_at(index)))
+                        })
+                        .map(tier_at);
+                    assert_eq!(
+                        substitute_index(formats, requested).map(tier_at),
+                        expected,
+                        "mask {mask:04b}, request {requested:?}"
+                    );
+                }
+            }
+        }
     }
     #[test]
     fn served_size_maps_back_to_the_real_quality() {
