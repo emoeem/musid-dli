@@ -65,9 +65,12 @@ pub struct QualityOutcome {
 ///
 /// The cache is keyed by (track id, requested quality), so entries are only
 /// reused for identical quality requests and expired URLs are never
-/// returned. The negative cache (§6.4) records category-classified failures
-/// so a repeat request is answered from the negative domain instead of
-/// re-hitting the provider; `NegativeCache::clear_provider` is the
+/// returned, from the cache or from a provider: a provider answer whose
+/// `expires_at_unix` has passed counts as a failure of that candidate (an
+/// `InvalidResponse`, like an address that is not http(s)) and the next
+/// candidate is tried. The negative cache (§6.4) records category-classified
+/// failures so a repeat request is answered from the negative domain instead
+/// of re-hitting the provider; `NegativeCache::clear_provider` is the
 /// session-refresh face.
 #[derive(Default, Clone, Copy)]
 pub struct ResolvePipeline<'a> {
@@ -203,6 +206,27 @@ pub fn order_candidates_by_priority(candidates: &[Track], priority: &[&str]) -> 
     ordered
 }
 
+/// Why a stream a provider returned cannot be handed to the host as is.
+///
+/// An address is dead when `expires_at_unix` is at or before `now_unix`. That
+/// is the stream cache's rule as well (`StreamCache::insert_in` stores
+/// nothing for a past expiry), so a cached answer and a fresh one are judged
+/// alike. The comparison is exact: no margin for a host clock that runs ahead
+/// of the provider's, and no grace period for an address that expires seconds
+/// from now.
+fn unusable_reason(stream: &StreamInfo, now_unix: u64) -> Option<&'static str> {
+    if !(stream.url.starts_with("https://") || stream.url.starts_with("http://")) {
+        Some("provider returned an invalid stream URL")
+    } else if stream
+        .expires_at_unix
+        .is_some_and(|expires| expires <= now_unix)
+    {
+        Some("provider returned a stream URL that has already expired")
+    } else {
+        None
+    }
+}
+
 async fn resolve_candidates_inner(
     registry: &ProviderRegistry,
     candidates: &[Track],
@@ -255,10 +279,23 @@ async fn resolve_candidates_inner(
             });
             continue;
         }
-        match tokio::time::timeout(per_provider_timeout, provider.resolve(track, options)).await {
-            Ok(Ok(stream))
-                if stream.url.starts_with("https://") || stream.url.starts_with("http://") =>
+        // Every way a candidate can fail lands in one place, with the category
+        // the health monitor and the negative cache record for it.
+        let settled: std::result::Result<StreamInfo, (ErrorCategory, String)> =
+            match tokio::time::timeout(per_provider_timeout, provider.resolve(track, options)).await
             {
+                Ok(Ok(stream)) => match unusable_reason(&stream, crate::artwork::unix_now()) {
+                    Some(reason) => Err((ErrorCategory::InvalidResponse, reason.to_owned())),
+                    None => Ok(stream),
+                },
+                Ok(Err(error)) => Err((error.category(), error.to_string())),
+                Err(_) => Err((
+                    ErrorCategory::Timeout,
+                    "provider resolution timed out".to_owned(),
+                )),
+            };
+        match settled {
+            Ok(stream) => {
                 if let Some(health) = health {
                     health.record_success(provider_id);
                 }
@@ -270,25 +307,7 @@ async fn resolve_candidates_inner(
                 }
                 return Ok(stream);
             }
-            Ok(Ok(_)) => {
-                if let Some(health) = health {
-                    health
-                        .record_failure_with_category(provider_id, ErrorCategory::InvalidResponse);
-                }
-                if let Some(negative) = negative {
-                    negative.record(
-                        negative_key_for(track),
-                        provider_id,
-                        ErrorCategory::InvalidResponse,
-                    );
-                }
-                failures.push(ResolveFailure {
-                    provider: provider_id.to_owned(),
-                    message: "provider returned an invalid stream URL".into(),
-                });
-            }
-            Ok(Err(error)) => {
-                let category = error.category();
+            Err((category, message)) => {
                 if let Some(health) = health {
                     health.record_failure_with_category(provider_id, category);
                 }
@@ -297,19 +316,7 @@ async fn resolve_candidates_inner(
                 }
                 failures.push(ResolveFailure {
                     provider: provider_id.to_owned(),
-                    message: error.to_string(),
-                });
-            }
-            Err(_) => {
-                if let Some(health) = health {
-                    health.record_failure_with_category(provider_id, ErrorCategory::Timeout);
-                }
-                if let Some(negative) = negative {
-                    negative.record(negative_key_for(track), provider_id, ErrorCategory::Timeout);
-                }
-                failures.push(ResolveFailure {
-                    provider: provider_id.to_owned(),
-                    message: "provider resolution timed out".into(),
+                    message,
                 });
             }
         }
@@ -657,6 +664,233 @@ mod tests {
             .unwrap();
         }
         assert_eq!(resolver.calls.load(Ordering::SeqCst), 2);
+    }
+
+    // ---- Answer checks: an expired address is not a stream ----
+
+    /// Answers every resolve with one fixed stream.
+    struct FixedAnswerResolver {
+        id: &'static str,
+        calls: AtomicUsize,
+        url: &'static str,
+        expires_at_unix: Option<u64>,
+    }
+    impl MusicProvider for FixedAnswerResolver {
+        fn id(&self) -> &str {
+            self.id
+        }
+        fn name(&self) -> &str {
+            self.id
+        }
+    }
+    #[async_trait]
+    impl StreamResolver for FixedAnswerResolver {
+        async fn resolve(
+            &self,
+            _track: &Track,
+            _options: &ResolveOptions,
+        ) -> crate::Result<StreamInfo> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(answer(self.url, self.expires_at_unix))
+        }
+    }
+
+    fn answer(url: &str, expires_at_unix: Option<u64>) -> StreamInfo {
+        StreamInfo {
+            url: url.into(),
+            quality: StreamQuality::High,
+            format: AudioFormat::Mp3,
+            duration: None,
+            expires_at_unix,
+            content_length: None,
+            checksum: None,
+            headers: vec![],
+            fallback_urls: vec![],
+            index_range: None,
+            init_range: None,
+            max_chunk_size: None,
+            size_is_advisory: false,
+            checksum_algorithm: None,
+            fallback_endpoints: vec![],
+        }
+    }
+
+    #[test]
+    fn an_answer_is_usable_only_with_an_http_address_that_has_not_expired() {
+        const NOW: u64 = 1_800_000_000;
+        const EXPIRED: &str = "provider returned a stream URL that has already expired";
+        assert_eq!(
+            unusable_reason(&answer("https://cdn.test/a.mp3", None), NOW),
+            None
+        );
+        assert_eq!(
+            unusable_reason(&answer("https://cdn.test/a.mp3", Some(NOW + 1)), NOW),
+            None
+        );
+        // At `NOW` the address is dead within the second, same as in the
+        // stream cache; `10` is 1970.
+        assert_eq!(
+            unusable_reason(&answer("https://cdn.test/a.mp3", Some(NOW)), NOW),
+            Some(EXPIRED)
+        );
+        assert_eq!(
+            unusable_reason(&answer("https://cdn.test/a.mp3", Some(10)), NOW),
+            Some(EXPIRED)
+        );
+        assert_eq!(
+            unusable_reason(&answer("file:///tmp/a.mp3", Some(10)), NOW),
+            Some("provider returned an invalid stream URL")
+        );
+    }
+
+    fn registry_with(answers: &[std::sync::Arc<FixedAnswerResolver>]) -> ProviderRegistry {
+        let mut registry = ProviderRegistry::new();
+        for resolver in answers {
+            registry.register_stream_resolver(resolver.clone());
+        }
+        registry
+    }
+
+    fn fixed(
+        id: &'static str,
+        url: &'static str,
+        expires_at_unix: Option<u64>,
+    ) -> std::sync::Arc<FixedAnswerResolver> {
+        std::sync::Arc::new(FixedAnswerResolver {
+            id,
+            calls: AtomicUsize::new(0),
+            url,
+            expires_at_unix,
+        })
+    }
+
+    #[tokio::test]
+    async fn an_expired_answer_fails_its_candidate_and_the_next_one_is_tried() {
+        let stale = fixed("stale", "https://cdn.test/stale.mp3", Some(10));
+        let fresh = fixed("fresh", "https://cdn.test/fresh.mp3", None);
+        let registry = registry_with(&[stale.clone(), fresh.clone()]);
+        let candidates = [
+            candidate_provider_track("stale"),
+            candidate_provider_track("fresh"),
+        ];
+        let options = ResolveOptions {
+            quality: StreamQuality::High,
+        };
+
+        let stream = resolve_candidates(&registry, &candidates, &options, Duration::from_secs(1))
+            .await
+            .unwrap();
+
+        assert_eq!(stream.url, "https://cdn.test/fresh.mp3");
+        assert_eq!(stale.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(fresh.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn an_expired_answer_is_never_returned() {
+        let stale = fixed("stale", "https://cdn.test/stale.mp3", Some(10));
+        let registry = registry_with(std::slice::from_ref(&stale));
+        let track = candidate_provider_track("stale");
+        let options = ResolveOptions {
+            quality: StreamQuality::High,
+        };
+
+        let failures = resolve_candidates(
+            &registry,
+            std::slice::from_ref(&track),
+            &options,
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(stale.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].provider, "stale");
+        assert_eq!(
+            failures[0].message,
+            "provider returned a stream URL that has already expired"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_expired_answer_is_negatively_cached_and_not_stored() {
+        let stale = fixed("stale", "https://cdn.test/stale.mp3", Some(10));
+        let registry = registry_with(std::slice::from_ref(&stale));
+        let cache = StreamCache::new(Duration::from_secs(60), 8);
+        let negative = NegativeCache::new(NegativeTtlPolicy::standard(), 8);
+        let track = candidate_provider_track("stale");
+        let options = ResolveOptions {
+            quality: StreamQuality::High,
+        };
+        let pipeline = ResolvePipeline {
+            cache: Some(&cache),
+            health: None,
+            negative: Some(&negative),
+        };
+        let first = resolve_candidates_cached(
+            &registry,
+            pipeline,
+            std::slice::from_ref(&track),
+            &options,
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(stale.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            first[0].message,
+            "provider returned a stream URL that has already expired"
+        );
+        // Nothing reached the stream cache: the next call is answered by the
+        // negative domain alone, never by a stored expired address.
+        assert!(cache.get(&track.id, StreamQuality::High).is_none());
+        let second = resolve_candidates_cached(
+            &registry,
+            pipeline,
+            std::slice::from_ref(&track),
+            &options,
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(stale.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            second[0].message,
+            "negative-cached failure: InvalidResponse"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_expired_answer_counts_as_a_failure_in_the_health_monitor() {
+        let stale = fixed("stale", "https://cdn.test/stale.mp3", Some(10));
+        let registry = registry_with(std::slice::from_ref(&stale));
+        let health = ProviderHealthMonitor::new(crate::health::ProviderHealthConfig {
+            failure_threshold: 3,
+            cooldown: Duration::from_secs(30),
+        });
+        let pipeline = ResolvePipeline {
+            health: Some(&health),
+            ..ResolvePipeline::default()
+        };
+        let options = ResolveOptions {
+            quality: StreamQuality::High,
+        };
+
+        let track = candidate_provider_track("stale");
+        let result = resolve_candidates_cached(
+            &registry,
+            pipeline,
+            std::slice::from_ref(&track),
+            &options,
+            Duration::from_secs(1),
+        )
+        .await;
+
+        assert!(result.is_err(), "an expired address is not a usable stream");
+        let snapshot = health.snapshot("stale");
+        assert_eq!(snapshot.failures_by_class.unknown, 1);
+        assert_eq!(snapshot.consecutive_failures, 1);
     }
 
     // ---- M6: negative-cache hookup (RESOURCE_DESIGN.md §6.4, R10) ----
