@@ -134,3 +134,87 @@ ts	id	event	commit	hash	note	result
 2026-12-05T06:45:38Z	provider-host-transport-constructors	run	fd97bee	92fa60965d3776e2	exit 0, 14.8 s	holds
 2026-12-05T06:45:53Z	lrc-timestamp-format	run	fd97bee	edb07873a53882a9	exit 0, 0.2 s	holds
 2026-12-05T06:45:53Z	cache-entry-expiry	run	fd97bee	6b31bb068a3a5c8c	exit 0, 2.7 s	holds
+2026-12-05T07:40:50Z	provider-failure-keeps-class	amend	e4606f5	04044baa65acef93	was {"property":"A transport failure inside a provider is mapped with TransportError::into_error and keeps its class and its label: a connection failure in the bilibili QR poll or short-link expansion is ErrorCategory::Network and retryable, and a 503 from the kugou v3 gateway once the retry budget is spent is ErrorCategory::Unavailable.","covers":"src/source_bilibili.rs,src/source_kugou.rs","command":"cargo test --locked --all-features --lib -- source_bilibili::tests::qr_poll_request_failure_and_parse_failure_keep_their_labels source_bilibili::tests::short_link_expansion_is_a_send_once_face source_kugou::tests::v3_post_is_single_shot_and_non_idempotent","level":"sampled"} evidence: commit f73bfc4: qianqian and joox mapped every transport failure to Error::Network until review round 2 (F18); they go through TransportError::into_error now and each has a test that a 403 or 404 is a Provider refusal	unchecked
+2026-12-05T07:40:50Z	lx-request-settles	amend	e4606f5	822e8ac962c21744	was {"property":"Every call on a NodeJsEngine settles: an answer, or Error::Timeout once timeout has passed without one (the child is then killed and every later call fails at once), or an error naming the exit status and the stderr tail of a child that ended; the user source is the only file the sandboxed wrapper can read. Needs a node on PATH; the node tests are skipped without one.","covers":"src/lx_js_engine.rs","command":"cargo test --locked --all-features --lib -- lx_js_engine::","level":"sampled"} evidence: commit 9227e1b: after an answer to another request the engine is stopped instead of limping on out of step; an_answer_to_another_request_stops_the_engine pins it and lx_js_engine:: already runs it	unchecked
+2026-12-05T07:40:50Z	lx-stdout-protocol-only	add	e4606f5	822e8ac962c21744	A line on the child's stdout that is not a response envelope never reaches the host or its memory: the shipped wrapper sends a user script's console output and its writes to process.stdout to stderr, the engine keeps them in its log, and the reader drops every other line (fs.writeSync(1, ...) gets past the wrapper), so a user script that logs while it works answers every request in order. Needs a node on PATH; the node tests are skipped without one.	unchecked
+2026-12-05T07:40:50Z	lx-answer-queue-bounded	add	e4606f5	822e8ac962c21744	At most ANSWER_QUEUE (8) answers wait for the engine: the ninth send waits until one is taken, so a wrapper that answers requests nobody made waits on a full pipe instead of growing the host's memory; a line past MAX_ANSWER_BYTES is still reported and ends the reading.	unchecked
+2026-12-05T07:40:51Z	status-faces-agree	run	e4606f5	66c79b8ba344a49f	exit 0, 0.2 s	holds
+2026-12-05T07:40:51Z	backoff-one-curve	run	e4606f5	f05a5cbf1a35bf31	exit 0, 0.2 s	holds
+2026-12-05T07:40:51Z	transport-error-has-no-url	run	e4606f5	3a72d2287bca0e54	exit 0, 0.2 s	holds
+2026-12-05T07:40:51Z	transport-body-bounded	run	e4606f5	3a72d2287bca0e54	exit 0, 0.2 s	holds
+2026-12-05T07:40:51Z	transport-into-error-keeps-class	run	e4606f5	3a72d2287bca0e54	exit 0, 0.2 s	holds
+2026-12-05T07:40:51Z	resolve-answer-usable	run	e4606f5	3c917c2060884ded	exit 0, 0.2 s	holds
+2026-12-05T07:40:52Z	download-inflight-bound	run	e4606f5	3411f8fc1e00ee99	exit 0, 0.4 s	holds
+2026-12-05T07:40:52Z	download-error-has-no-url	run	e4606f5	3411f8fc1e00ee99	exit 0, 0.2 s	holds
+2026-12-05T07:40:52Z	download-user-agent	run	e4606f5	3411f8fc1e00ee99	exit 0, 0.2 s	holds
+2026-12-05T07:40:52Z	lx-request-settles	run	e4606f5	822e8ac962c21744	exit 0, 0.5 s	holds
+2026-12-05T07:40:53Z	lx-answer-bounded	run	e4606f5	822e8ac962c21744	exit 0, 0.2 s	holds
+2026-12-05T07:40:53Z	inflate-bounded	run	e4606f5	da09b2c6b1f44225	exit 0, 0.9 s	holds
+2026-12-05T07:40:54Z	kuwo-web-tier	run	e4606f5	0f1bcd873486c6a6	exit 0, 0.2 s	holds
+2026-12-05T07:40:54Z	migu-tier-standin	run	e4606f5	14d74840c5654c7f	exit 0, 0.1 s	holds
+2026-12-05T07:40:54Z	qq-login-stays-on-qq-com	run	e4606f5	035245b395c62e3a	exit 0, 0.1 s	holds
+2026-12-05T07:40:54Z	provider-failure-keeps-class	run	e4606f5	04044baa65acef93	exit 0, 0.1 s	holds
+2026-12-05T07:40:54Z	provider-host-transport-constructors	run	e4606f5	78cbabe9ba117da6	exit 0, 0.1 s	holds
+2026-12-05T07:40:55Z	lrc-timestamp-format	run	e4606f5	edb07873a53882a9	exit 0, 0.2 s	holds
+2026-12-05T07:40:55Z	cache-entry-expiry	run	e4606f5	6b31bb068a3a5c8c	exit 0, 2.6 s	holds
+2026-12-05T07:40:57Z	lx-stdout-protocol-only	run	e4606f5	822e8ac962c21744	exit 0, 0.2 s	holds
+2026-12-05T07:40:58Z	lx-answer-queue-bounded	run	e4606f5	822e8ac962c21744	exit 0, 0.3 s	holds
+2026-12-05T07:42:45Z	lx-request-settles	mutate	e4606f5	822e8ac962c21744	killed 4, survived 0, invalid 0. 4 planted. Report in verify/mutation/lx-request-settles.txt	killed 4 of 4
+2026-12-05T07:43:44Z	lx-stdout-protocol-only	mutate	e4606f5	822e8ac962c21744	killed 2, survived 1, invalid 0. 3 planted. Report in verify/mutation/lx-stdout-protocol-only.txt	killed 2 of 3
+2026-12-05T07:44:35Z	lx-answer-queue-bounded	mutate	e4606f5	822e8ac962c21744	killed 1, survived 1, invalid 0. 2 planted. Report in verify/mutation/lx-answer-queue-bounded.txt	killed 1 of 2
+2026-12-05T07:46:42Z	provider-failure-keeps-class	mutate	e4606f5	04044baa65acef93	killed 7, survived 0, invalid 0. 7 planted. Report in verify/mutation/provider-failure-keeps-class.txt	killed 7 of 7
+2026-12-05T07:48:04Z	lx-stdout-protocol-only	amend	60a8fb2	a67b48790e37023a	was {"property":"A line on the child's stdout that is not a response envelope never reaches the host or its memory: the shipped wrapper sends a user script's console output and its writes to process.stdout to stderr, the engine keeps them in its log, and the reader drops every other line (fs.writeSync(1, ...) gets past the wrapper), so a user script that logs while it works answers every request in order. Needs a node on PATH; the node tests are skipped without one.","covers":"src/lx_js_engine.rs","command":"cargo test --locked --all-features --lib -- lx_js_engine::tests::only_a_response_line_is_an_envelope lx_js_engine::tests::the_reader_drops_what_is_not_an_envelope lx_js_engine::node_tests::a_user_script_may_log_while_it_works lx_js_engine::node_tests::output_that_reaches_stdout_past_the_wrapper_is_dropped","level":"sampled"} evidence: commit for the planted defect that removed the console redirect: on Node 24 the behaviour is the same without it, so the wrapper test pins both redirects by name and joins this row's command	unchecked
+2026-12-05T07:48:04Z	status-faces-agree	run	60a8fb2	66c79b8ba344a49f	exit 0, 0.2 s	holds
+2026-12-05T07:48:04Z	backoff-one-curve	run	60a8fb2	f05a5cbf1a35bf31	exit 0, 0.2 s	holds
+2026-12-05T07:48:04Z	transport-error-has-no-url	run	60a8fb2	3a72d2287bca0e54	exit 0, 0.2 s	holds
+2026-12-05T07:48:05Z	transport-body-bounded	run	60a8fb2	3a72d2287bca0e54	exit 0, 0.2 s	holds
+2026-12-05T07:48:05Z	transport-into-error-keeps-class	run	60a8fb2	3a72d2287bca0e54	exit 0, 0.2 s	holds
+2026-12-05T07:48:05Z	resolve-answer-usable	run	60a8fb2	3c917c2060884ded	exit 0, 0.1 s	holds
+2026-12-05T07:48:05Z	download-inflight-bound	run	60a8fb2	3411f8fc1e00ee99	exit 0, 0.4 s	holds
+2026-12-05T07:48:05Z	download-error-has-no-url	run	60a8fb2	3411f8fc1e00ee99	exit 0, 0.2 s	holds
+2026-12-05T07:48:05Z	download-user-agent	run	60a8fb2	3411f8fc1e00ee99	exit 0, 0.2 s	holds
+2026-12-05T07:48:06Z	lx-request-settles	run	60a8fb2	a67b48790e37023a	exit 0, 0.5 s	holds
+2026-12-05T07:48:06Z	lx-answer-bounded	run	60a8fb2	a67b48790e37023a	exit 0, 0.2 s	holds
+2026-12-05T07:48:06Z	inflate-bounded	run	60a8fb2	da09b2c6b1f44225	exit 0, 0.9 s	holds
+2026-12-05T07:48:07Z	kuwo-web-tier	run	60a8fb2	0f1bcd873486c6a6	exit 0, 0.2 s	holds
+2026-12-05T07:48:07Z	migu-tier-standin	run	60a8fb2	14d74840c5654c7f	exit 0, 0.2 s	holds
+2026-12-05T07:48:08Z	qq-login-stays-on-qq-com	run	60a8fb2	035245b395c62e3a	exit 0, 0.2 s	holds
+2026-12-05T07:48:08Z	provider-failure-keeps-class	run	60a8fb2	04044baa65acef93	exit 0, 0.2 s	holds
+2026-12-05T07:48:08Z	provider-host-transport-constructors	run	60a8fb2	78cbabe9ba117da6	exit 0, 2.8 s	holds
+2026-12-05T07:48:11Z	lrc-timestamp-format	run	60a8fb2	edb07873a53882a9	exit 0, 0.2 s	holds
+2026-12-05T07:48:11Z	cache-entry-expiry	run	60a8fb2	6b31bb068a3a5c8c	exit 0, 2.7 s	holds
+2026-12-05T07:48:14Z	lx-stdout-protocol-only	run	60a8fb2	a67b48790e37023a	exit 0, 0.2 s	holds
+2026-12-05T07:48:14Z	lx-answer-queue-bounded	run	60a8fb2	a67b48790e37023a	exit 0, 0.3 s	holds
+2026-12-05T07:49:33Z	lx-stdout-protocol-only	mutate	60a8fb2	a67b48790e37023a	killed 3, survived 0, invalid 0. 3 planted. Report in verify/mutation/lx-stdout-protocol-only.txt	killed 3 of 3
+2026-12-05T07:50:22Z	lx-answer-queue-bounded	mutate	60a8fb2	a67b48790e37023a	killed 2, survived 0, invalid 0. 2 planted. Report in verify/mutation/lx-answer-queue-bounded.txt	killed 2 of 2
+2026-12-05T07:50:34Z	status-faces-agree	sync	60a8fb2	66c79b8ba344a49f	Read the diff of e4606f5 in src/transport.rs: every hunk is in the module docs, which now name the constructors as they are. No function changed, and the row's command passes on the code as it is.	holds
+2026-12-05T07:50:34Z	backoff-one-curve	sync	60a8fb2	f05a5cbf1a35bf31	Read the diff of e4606f5 in src/transport.rs: every hunk is in the module docs, which now name the constructors as they are. No function changed, and the row's command passes on the code as it is.	holds
+2026-12-05T07:50:34Z	transport-error-has-no-url	sync	60a8fb2	3a72d2287bca0e54	Read the diff of e4606f5 in src/transport.rs: every hunk is in the module docs, which now name the constructors as they are. No function changed, and the row's command passes on the code as it is.	holds
+2026-12-05T07:50:34Z	transport-body-bounded	sync	60a8fb2	3a72d2287bca0e54	Read the diff of e4606f5 in src/transport.rs: every hunk is in the module docs, which now name the constructors as they are. No function changed, and the row's command passes on the code as it is.	holds
+2026-12-05T07:50:35Z	transport-into-error-keeps-class	sync	60a8fb2	3a72d2287bca0e54	Read the diff of e4606f5 in src/transport.rs: every hunk is in the module docs, which now name the constructors as they are. No function changed, and the row's command passes on the code as it is.	holds
+2026-12-05T07:50:35Z	provider-host-transport-constructors	sync	60a8fb2	78cbabe9ba117da6	Read the diff of e4606f5 in src/transport.rs: every hunk is in the module docs, which now name the constructors as they are. No function changed, and the row's command passes on the code as it is.	holds
+2026-12-05T07:50:35Z	lx-request-settles	sync	60a8fb2	a67b48790e37023a	Read the diff of 9227e1b and 60a8fb2 in src/lx_js_engine.rs: the reader queues response envelopes only, over a queue of 8, and an answer to another request stops the engine, which the property was amended to say. The timeout, the exit report and the user source are as before, and the row's command passes on the code as it is.	holds
+2026-12-05T07:50:35Z	lx-answer-bounded	sync	60a8fb2	a67b48790e37023a	Read the diff of 9227e1b and 60a8fb2 in src/lx_js_engine.rs: read_answer and MAX_ANSWER_BYTES did not change. The reader that calls read_answer drops a line that is not an envelope only after the limit was applied, so a line past the limit is still cut off and reported, and the row's command passes on the code as it is.	holds
+2026-12-05T07:50:35Z	inflate-bounded	sync	60a8fb2	da09b2c6b1f44225	Read the diff of f73bfc4 in src/source_qianqian.rs: the hunks change the two transport error mappings and the tests around them. decode_signed_body and its read_bounded call did not change, and the row's command passes on the code as it is.	holds
+2026-12-05T07:52:06Z	lx-answer-queue-bounded	sync	60a8fb2	a67b48790e37023a	Read the diff of 60a8fb2 in src/lx_js_engine.rs: the hunks add and tighten tests, one of which now reads a literal 8 instead of the constant. answer_channel and ANSWER_QUEUE did not change, and the row's command passes on the code as it is.	holds
+2026-12-05T07:52:19Z	status-faces-agree	run	60a8fb2	66c79b8ba344a49f	exit 0, 0.6 s	holds
+2026-12-05T07:52:20Z	backoff-one-curve	run	60a8fb2	f05a5cbf1a35bf31	exit 0, 0.2 s	holds
+2026-12-05T07:52:20Z	transport-error-has-no-url	run	60a8fb2	3a72d2287bca0e54	exit 0, 0.2 s	holds
+2026-12-05T07:52:20Z	transport-body-bounded	run	60a8fb2	3a72d2287bca0e54	exit 0, 0.2 s	holds
+2026-12-05T07:52:21Z	transport-into-error-keeps-class	run	60a8fb2	3a72d2287bca0e54	exit 0, 0.2 s	holds
+2026-12-05T07:52:21Z	resolve-answer-usable	run	60a8fb2	3c917c2060884ded	exit 0, 0.2 s	holds
+2026-12-05T07:52:21Z	download-inflight-bound	run	60a8fb2	3411f8fc1e00ee99	exit 0, 0.4 s	holds
+2026-12-05T07:52:21Z	download-error-has-no-url	run	60a8fb2	3411f8fc1e00ee99	exit 0, 0.2 s	holds
+2026-12-05T07:52:22Z	download-user-agent	run	60a8fb2	3411f8fc1e00ee99	exit 0, 0.2 s	holds
+2026-12-05T07:52:22Z	lx-request-settles	run	60a8fb2	a67b48790e37023a	exit 0, 0.5 s	holds
+2026-12-05T07:52:22Z	lx-answer-bounded	run	60a8fb2	a67b48790e37023a	exit 0, 0.2 s	holds
+2026-12-05T07:52:22Z	inflate-bounded	run	60a8fb2	da09b2c6b1f44225	exit 0, 1 s	holds
+2026-12-05T07:52:23Z	kuwo-web-tier	run	60a8fb2	0f1bcd873486c6a6	exit 0, 0.2 s	holds
+2026-12-05T07:52:24Z	migu-tier-standin	run	60a8fb2	14d74840c5654c7f	exit 0, 0.2 s	holds
+2026-12-05T07:52:24Z	qq-login-stays-on-qq-com	run	60a8fb2	035245b395c62e3a	exit 0, 0.2 s	holds
+2026-12-05T07:52:24Z	provider-failure-keeps-class	run	60a8fb2	04044baa65acef93	exit 0, 0.2 s	holds
+2026-12-05T07:52:24Z	provider-host-transport-constructors	run	60a8fb2	78cbabe9ba117da6	exit 0, 0.2 s	holds
+2026-12-05T07:52:24Z	lrc-timestamp-format	run	60a8fb2	edb07873a53882a9	exit 0, 0.2 s	holds
+2026-12-05T07:52:25Z	cache-entry-expiry	run	60a8fb2	6b31bb068a3a5c8c	exit 0, 2.7 s	holds
+2026-12-05T07:52:27Z	lx-stdout-protocol-only	run	60a8fb2	a67b48790e37023a	exit 0, 0.2 s	holds
+2026-12-05T07:52:28Z	lx-answer-queue-bounded	run	60a8fb2	a67b48790e37023a	exit 0, 0.3 s	holds

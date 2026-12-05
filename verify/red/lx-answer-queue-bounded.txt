@@ -1,0 +1,29 @@
+# made by 100x verify mutate
+# command: cargo test --locked --all-features --lib -- lx_js_engine::tests::the_answer_queue_holds_a_bounded_number_of_answers lx_js_engine::tests::the_reader_reports_a_line_past_the_limit
+# defect: src/lx_js_engine.rs:117 edit: the answer queue holds a million answers
+# exit: 101
+# digest: 6f2a04d61f3f21a1
+FAIL  lx-answer-queue-bounded. a planted defect made the check fail at src/lx_js_engine.rs:117: edit: the answer queue holds a million answers (exit 101)
+Compiling musid-dli v0.2.1 (<project>)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 15.44s
+     Running unittests src/lib.rs (~/.cache/musid/mutate-target/debug/deps/musid_dli-7e731aac069262f9)
+
+running 2 tests
+test lx_js_engine::tests::the_answer_queue_holds_a_bounded_number_of_answers ... FAILED
+test lx_js_engine::tests::the_reader_reports_a_line_past_the_limit ... ok
+
+failures:
+
+---- lx_js_engine::tests::the_answer_queue_holds_a_bounded_number_of_answers stdout ----
+
+thread 'lx_js_engine::tests::the_answer_queue_holds_a_bounded_number_of_answers' (3016279) panicked at src/lx_js_engine.rs:793:9:
+the ninth answer must wait
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    lx_js_engine::tests::the_answer_queue_holds_a_bounded_number_of_answers
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 869 filtered out; finished in 0.17s
+
+error: test failed, to rerun pass `--lib`

@@ -1,0 +1,32 @@
+# made by 100x verify mutate
+# command: cargo test --locked --all-features --lib -- lx_js_engine::tests::wrapper_script_handles_all_commands lx_js_engine::tests::only_a_response_line_is_an_envelope lx_js_engine::tests::the_reader_drops_what_is_not_an_envelope lx_js_engine::node_tests::a_user_script_may_log_while_it_works lx_js_engine::node_tests::output_that_reaches_stdout_past_the_wrapper_is_dropped
+# defect: src/lx_js_engine.rs:483 edit: a user script's console output stays on stdout
+# exit: 101
+# digest: 311e00355336f941
+FAIL  lx-stdout-protocol-only. a planted defect made the check fail at src/lx_js_engine.rs:483: edit: a user script's console output stays on stdout (exit 101)
+Compiling musid-dli v0.2.1 (<project>)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 15.93s
+     Running unittests src/lib.rs (~/.cache/musid/mutate-target/debug/deps/musid_dli-7e731aac069262f9)
+
+running 5 tests
+test lx_js_engine::tests::only_a_response_line_is_an_envelope ... ok
+test lx_js_engine::tests::the_reader_drops_what_is_not_an_envelope ... ok
+test lx_js_engine::tests::wrapper_script_handles_all_commands ... FAILED
+test lx_js_engine::node_tests::output_that_reaches_stdout_past_the_wrapper_is_dropped ... ok
+test lx_js_engine::node_tests::a_user_script_may_log_while_it_works ... ok
+
+failures:
+
+---- lx_js_engine::tests::wrapper_script_handles_all_commands stdout ----
+
+thread 'lx_js_engine::tests::wrapper_script_handles_all_commands' (3013997) panicked at src/lx_js_engine.rs:597:9:
+assertion failed: WRAPPER_SCRIPT.contains("console[level] = console.error;")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    lx_js_engine::tests::wrapper_script_handles_all_commands
+
+test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 866 filtered out; finished in 0.03s
+
+error: test failed, to rerun pass `--lib`

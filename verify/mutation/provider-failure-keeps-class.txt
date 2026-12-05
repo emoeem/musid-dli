@@ -1,11 +1,11 @@
-$ cargo test --locked --all-features --lib -- source_bilibili::tests::qr_poll_request_failure_and_parse_failure_keep_their_labels source_bilibili::tests::short_link_expansion_is_a_send_once_face source_kugou::tests::v3_post_is_single_shot_and_non_idempotent
+$ cargo test --locked --all-features --lib -- source_bilibili::tests::qr_poll_request_failure_and_parse_failure_keep_their_labels source_bilibili::tests::short_link_expansion_is_a_send_once_face source_kugou::tests::v3_post_is_single_shot_and_non_idempotent source_qianqian::tests::a_refusal_status_is_not_a_network_error source_joox::tests::a_refusal_status_is_not_a_network_error source_joox::tests::resolve_on_the_dead_songinfo_surfaces_a_refusal_not_a_network_error source_joox::tests::container_faces_surface_the_dead_endpoint_honestly
 mutate provider-failure-keeps-class
-files src/source_bilibili.rs, src/source_kugou.rs
-planted 3 edits from the list you wrote.
-killed    3. The check failed on a planted defect.
+files src/source_bilibili.rs, src/source_kugou.rs, src/source_qianqian.rs, src/source_joox.rs
+planted 7 edits from the list you wrote.
+killed    7. The check failed on a planted defect.
 survived  0. The check passed with the defect in place.
 invalid   0. The edit left code that does not parse, so it was not run.
-score     3 of 3 caught of the defects that ran, 100%.
+score     7 of 7 caught of the defects that ran, 100%.
 
 What this cannot show. A survivor is a defect the check did not notice, or an edit that changes nothing a person could see (an equivalent defect). Only a reader can tell which.
 A count is about the defects planted and says nothing about the ones that were not.
@@ -16,3 +16,7 @@ every defect
   killed    src/source_bilibili.rs:1177  edit: the QR poll failure is the catch-all again. exit 101
   killed    src/source_bilibili.rs:1010  edit: the short-link failure is the catch-all again. exit 101
   killed    src/source_kugou.rs:800  edit: the v3 gateway status is the catch-all again. exit 101
+  killed    src/source_qianqian.rs:148  edit: qianqian maps every failure to Network again. exit 101
+  killed    src/source_joox.rs:189  edit: joox maps every failure to Network again. exit 101
+  killed    src/source_joox.rs:189  edit: joox drops the class of a connection failure. exit 101
+  killed    src/source_qianqian.rs:159  edit: the qianqian lyric face maps every failure to Network again. exit 101

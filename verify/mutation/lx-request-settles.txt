@@ -1,11 +1,11 @@
 $ cargo test --locked --all-features --lib -- lx_js_engine::
 mutate lx-request-settles
 files src/lx_js_engine.rs
-planted 3 edits from the list you wrote.
-killed    3. The check failed on a planted defect.
+planted 4 edits from the list you wrote.
+killed    4. The check failed on a planted defect.
 survived  0. The check passed with the defect in place.
 invalid   0. The edit left code that does not parse, so it was not run.
-score     3 of 3 caught of the defects that ran, 100%.
+score     4 of 4 caught of the defects that ran, 100%.
 
 What this cannot show. A survivor is a defect the check did not notice, or an edit that changes nothing a person could see (an equivalent defect). Only a reader can tell which.
 A count is about the defects planted and says nothing about the ones that were not.
@@ -13,6 +13,7 @@ Edits are single and come from a fixed list, so a defect that needs two is not m
 The automatic edits read JavaScript and TypeScript. --edits takes a list of edits for any other language.
 
 every defect
-  killed    src/lx_js_engine.rs:313  edit: a request waits an hour instead of the timeout. exit 101
-  killed    src/lx_js_engine.rs:320  edit: the child is not stopped after a timeout. exit 101
-  killed    src/lx_js_engine.rs:243  edit: the sandbox is not allowed to read the user source. exit 101
+  killed    src/lx_js_engine.rs:356  edit: a request waits an hour instead of the timeout. exit 101
+  killed    src/lx_js_engine.rs:363  edit: the child is not stopped after a timeout. exit 101
+  killed    src/lx_js_engine.rs:292  edit: the sandbox is not allowed to read the user source. exit 101
+  killed    src/lx_js_engine.rs:375  edit: the engine limps on after an answer to another request. exit 101

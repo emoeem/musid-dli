@@ -1,0 +1,17 @@
+$ cargo test --locked --all-features --lib -- lx_js_engine::tests::the_answer_queue_holds_a_bounded_number_of_answers lx_js_engine::tests::the_reader_reports_a_line_past_the_limit
+mutate lx-answer-queue-bounded
+files src/lx_js_engine.rs
+planted 2 edits from the list you wrote.
+killed    2. The check failed on a planted defect.
+survived  0. The check passed with the defect in place.
+invalid   0. The edit left code that does not parse, so it was not run.
+score     2 of 2 caught of the defects that ran, 100%.
+
+What this cannot show. A survivor is a defect the check did not notice, or an edit that changes nothing a person could see (an equivalent defect). Only a reader can tell which.
+A count is about the defects planted and says nothing about the ones that were not.
+Edits are single and come from a fixed list, so a defect that needs two is not measured.
+The automatic edits read JavaScript and TypeScript. --edits takes a list of edits for any other language.
+
+every defect
+  killed    src/lx_js_engine.rs:117  edit: the answer queue holds a million answers. exit 101
+  killed    src/lx_js_engine.rs:188  edit: a line past the limit is neither reported nor ends the reading. exit 101
