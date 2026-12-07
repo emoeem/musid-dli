@@ -1,0 +1,80 @@
+# Publish musid-dli to crates.io on a version tag.
+#
+# Why this exists: the 0.2.2 release had to be cut from the maintainer's
+# machine, which needs a crates.io token sitting in `~/.cargo/credentials`.
+# A tag-driven job moves that token into a repository secret instead, so the
+# release path is reproducible and does not depend on one laptop.
+#
+# Before this can run, two things have to be in place:
+#   1. `CRATES_IO_TOKEN` in the repository secrets (Settings > Secrets and
+#      variables > Actions), scoped to this crate.
+#   2. A `v<version>` tag that matches `Cargo.toml`; the check step below
+#      fails the run instead of publishing a mislabelled crate.
+#
+# Nothing here runs on push: a release is an explicit tag, and the dry run
+# replay in CI is what catches a broken package before the tag is pushed.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Package and verify without uploading"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  publish:
+    name: Publish to crates.io
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+
+      # The tag is the release name; Cargo.toml is the version crates.io will
+      # carry. A mismatch publishes something the tag does not describe, so
+      # the run stops here.
+      - name: Check the tag matches Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          set -eu
+          tag="${GITHUB_REF#refs/tags/v}"
+          crate="$(cargo metadata --locked --format-version 1 --no-deps \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')"
+          echo "tag=$tag crate=$crate"
+          if [ "$tag" != "$crate" ]; then
+            echo "::error::tag v$tag does not match Cargo.toml version $crate"
+            exit 1
+          fi
+
+      # Same gate the 0.2.2 release used by hand: the packaged tarball has to
+      # build on its own, which is the only thing that proves the `exclude`
+      # list and the manifest are right before the upload is irreversible.
+      - name: Package and verify
+        run: cargo publish --dry-run --locked --registry crates-io
+
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/') && inputs.dry_run != true
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}
+        run: |
+          set -eu
+          if [ -z "${CARGO_REGISTRY_TOKEN}" ]; then
+            echo "::error::CRATES_IO_TOKEN is not set for this repository"
+            exit 1
+          fi
+          cargo publish --locked --registry crates-io
