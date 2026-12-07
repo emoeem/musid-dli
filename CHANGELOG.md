@@ -2,9 +2,9 @@
 
 All notable changes to musid-dli are documented here. Versions follow the crate's Cargo.toml.
 
-## Unreleased
+## 0.2.2 (2026-12-07)
 
-Fix round from a second-model review, two judge rounds (2026-12-05). No public item is removed and no signature changes; hosts that relied on a behaviour listed under **Changed behaviour** should read that section.
+Fix round from a second-model review, two judge rounds (2026-12-05), then the dependency line that review cleared (2026-12-05) and the two gates it broke (2026-12-07). No public item is removed and no signature changes; hosts that relied on a behaviour listed under **Changed behaviour** should read that section. This is the first release after 0.2.1 that carries the fixes, so it is what a `cargo add musid-dli` picks up.
 
 ### Added
 
