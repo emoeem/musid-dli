@@ -15,19 +15,26 @@
 //!   ([`WatchSink::Channel`]; [`watch_recursive_channel`] builds the pair).
 //!   Zero tokio/runtime dependency is a hard boundary: this module uses only
 //!   `std::thread` + `std::sync::mpsc`, and notify's own default-features
-//!   channel is `std::sync::mpsc` as well (notify 8.2 `lib.rs:170-183`; the
-//!   `crossbeam-channel`/`flume` features stay off);
+//!   channel is `std::sync::mpsc` as well (notify 9.0.0 `lib.rs:298-312`,
+//!   where `Receiver`/`Sender` are `std::sync::mpsc` type aliases and
+//!   `unbounded()` is `std::sync::mpsc::channel()`; notify 9 dropped the
+//!   `crossbeam-channel`/`flume` features outright, so there is nothing to
+//!   switch off);
 //! * non-mutating access events are filtered before mapping — the
 //!   `Access(Close(Read))/Open/Read` forms are ported verbatim from voicefox
 //!   `is_non_mutating_access` (`mod.rs:617-627`) so a listener reading a
-//!   watched file cannot self-excite. Linux note (evidence, notify 8.2.0
-//!   `src/inotify.rs:427-434`): the inotify watch mask covers
-//!   `ATTRIB|CREATE|OPEN|DELETE|CLOSE_WRITE|MODIFY|MOVED_FROM|MOVED_TO` and
-//!   NOT `ACCESS`/`CLOSE_NOWRITE`, so on Linux the only observable member of
-//!   the filtered set is `Access(Open(_))` (opening a watched directory, e.g.
-//!   a `read_dir`); `Close(Read)`/`Read` still matter on the other platforms
-//!   the filter is written for, and the pure function is pinned by tests for
-//!   all three forms regardless of platform;
+//!   watched file cannot self-excite. Linux note (evidence, notify 9.0.0):
+//!   `recommended_watcher` takes `Config::default()` (`src/config.rs:265-279`),
+//!   whose `event_kinds` is `CORE | ACCESS_OPEN | ACCESS_CLOSE`; that mask is
+//!   translated to inotify by `event_kind_mask_to_watch_mask`
+//!   (`src/inotify.rs:50-90`) as `CREATE|DELETE|MODIFY|ATTRIB|MOVED_FROM|
+//!   MOVED_TO|OPEN|CLOSE_WRITE` (`MODIFY_META` adds ATTRIB, `ACCESS_CLOSE`
+//!   adds CLOSE_WRITE), and it excludes `CLOSE_NOWRITE`/`ACCESS_CLOSE_NOWRITE`
+//!   (`notify-types 2.3.1 src/event.rs:333-348`), so on Linux the only
+//!   observable member of the filtered set is `Access(Open(_))` (opening a
+//!   watched directory, e.g. a `read_dir`); `Close(Read)`/`Read` still matter
+//!   on the other platforms the filter is written for, and the pure function
+//!   is pinned by tests for all three forms regardless of platform;
 //! * bursts are coalesced by a quiet-window debounce: delivery happens after
 //!   the event stream stays quiet for one window (default 250 ms,
 //!   [`MIN_DEBOUNCE`], voicefox `mod.rs:558`; smaller configured values are
@@ -35,7 +42,7 @@
 //!   wins and delivery follows first-seen order — a create-then-edit burst
 //!   surfaces as `Created`, a pure rewrite as `Modified`, and notify's
 //!   trailing access events (Linux emits `Access(Close(Write))` after every
-//!   file write, notify `src/inotify.rs:325-331`) are absorbed instead of
+//!   file write, notify 9.0.0 `src/inotify.rs:816-822`) are absorbed instead of
 //!   masking the informative kind. A batch also flushes when it reaches
 //!   [`COALESCE_MAX_PATHS`] distinct paths or 8 windows of age, so a
 //!   continuously churning stream (a bulk copy) cannot starve delivery

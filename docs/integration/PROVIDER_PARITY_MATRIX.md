@@ -82,7 +82,7 @@ Sources of record for every claim below:
 - `n/a`: no real surface on either side (stub or absent upstream).
 - CI-verified: see section 3. CI (`/.github/workflows/ci.yml`) runs fmt,
   clippy, tests in three feature modes, an isolated feature matrix, MSRV
-  1.89.0, tri-platform builds, docs and a deps gate. CI verifies compile plus
+  1.91.0, tri-platform builds, docs and a deps gate. CI verifies compile plus
   unit/fixture tests only; it never touches live endpoints, so a `LV` claim
   always comes from a manual smoke record, never from CI.
 

@@ -88,7 +88,7 @@ Feature gates inside modules (outside lib.rs): `lyrics.rs` items 98/109/123/138/
 | `ncm` without `local` | Statically clean: `formats_ncm.rs` imports only `crate::formats` and `crate::models` (row above), so `ncm` alone needs no `local`. Executed evidence this session covers the pair (`cargo test --locked --no-default-features --features "ncm,local" formats_`: 21 passed); `ncm` alone is covered by the CI features job (section 6), not executed here |
 | tokio feature sum | base `sync, time, rt` (Cargo.toml:50); `download` adds `fs, io-util` (line 42); dev-dependencies add macros/rt-multi-thread/net for tests (line 78). Feature unification is additive, no conflict |
 | reqwest feature sum | `json, rustls-tls`, default-features = false (line 58); rustypipe uses rustls-tls-webpki-roots (line 56); TLS backend family consistent (rustls only) |
-| MSRV | rust-version 1.89 (Cargo.toml:5); CI msrv job runs `cargo check/test --locked --all-features` on 1.89.0 (ci.yml msrv job) |
+| MSRV | rust-version 1.91 (Cargo.toml:5); CI msrv job runs `cargo check/test --locked --all-features` on 1.91.0 (ci.yml msrv job) |
 
 ## 5. Dependency inventory (direct, `cargo tree --locked --depth 1 -p musid-dli --all-features`, run this session)
 
@@ -101,7 +101,7 @@ Unconditional (non-optional): async-trait, futures, serde, serde_json, thiserror
 |---|---|---|
 | test (default / all-features / no-default-features), all `--locked` | Boundary correctness of sections 1 and 3 | `test` job matrix |
 | features | Every non-default feature checked alone with `--no-default-features --features <f>`; feature list enumerated from `cargo metadata`, so a new feature cannot silently skip isolation | `features` job run step |
-| msrv 1.89.0 all-features check+test | MSRV floor with every feature on | `msrv` job |
+| msrv 1.91.0 all-features check+test | MSRV floor with every feature on | `msrv` job |
 | build ubuntu/windows/macos, all-features and no-default-features `cargo check` | Tri-platform compile of both extremes; Windows NASM install for ring/aws-lc-rs | `build` job |
 | deps | lockfile matches Cargo.toml, duplicate report informational, `cargo package --list` layout | `deps` job |
 | gate | all required jobs green | `gate` job |
@@ -110,6 +110,6 @@ Caveat recorded honestly: the workflow file shows CI is configured for all of th
 
 ## 7. Contrast with voicefox (context for the matrix)
 
-- voicefox is a workspace of 9 crates (`voicefox/Cargo.toml` members line 1-3: core, source, player, lyric, application, runtime, app, ffi, test); lx-source declares **no cargo features at all** (`voicefox/source/Cargo.toml` has no `[features]` section): all sources and the local stack (lofty, walkdir, notify 8.2, cue-rw, encoding_rs) always compile (`source/Cargo.toml` dependency block, read this session).
+- voicefox is a workspace of 9 crates (`voicefox/Cargo.toml` members line 1-3: core, source, player, lyric, application, runtime, app, ffi, test); lx-source declares **no cargo features at all** (`voicefox/source/Cargo.toml` has no `[features]` section): all sources and the local stack (lofty, walkdir, notify 9.0 at `voicefox/Cargo.toml:92`, cue-rw, encoding_rs) always compile (`source/Cargo.toml` dependency block, read this session).
 - musid-dli's 22 features (21 non-default, post m5-s8) therefore map one voicefox monolith into opt-in slices; the mapping rows above are the intended adapter surface. The `stream-semantics` gate feature was added 2026-11-19 with the M3 s1 slice (`stream-semantics = ["download"]`) and the `track-conversions` gate feature the same day with the M3 s2 slice (`track-conversions = []`: core models, nothing gated, nothing implied); the `cfg` gate feature was added 2026-11-20 with the M5 s3 slice (`cfg = ["local", "download"]`: names the tag-write unit's `cfg(any(...))` union for outer gates, no code gated on it); the `local-cover` gate feature was added 2026-11-20 with the M5 s8 slice (`local-cover = ["local", "dep:image", "dep:sha2"]`: cover read face, the first runtime dependency pair that stays off the default `local`). The count above is post-addition, the per-row Cargo.toml line numbers for earlier rows still refer to the 2026-11-18 read.
 - voicefox CI runs `cargo test --release --verbose` workspace wide (`voicefox/.github/workflows/ci.yml:57-58`); no feature matrix exists there by construction.

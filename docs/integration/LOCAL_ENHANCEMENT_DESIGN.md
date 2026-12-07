@@ -339,9 +339,10 @@ target（用户音频文件）
 ### 5.2 WatchEvent（s9，2026-11-20 落地：src/local_watch.rs，feature local-watch）
 
 ```
-feature local-watch = ["local", "dep:notify"]。notify 8.2（resolved 8.2.2，CC0-1.0，rust-version 1.88，
-上游 voicefox 同 pin "notify = \"8.2\""，voicefox/Cargo.toml:84）；依赖审计见
-docs/DEPENDENCY_AUDIT.md 2026-11-20 条目。notify 拉平台 FFI（inotify/FSEvents/ReadDirectoryChangesW）
+feature local-watch = ["local", "dep:notify"]。notify 9.0（resolved 9.0.0，CC0-1.0，rust-version 1.91，
+2026-12-05 起与上游 voicefox 同一大版本：voicefox/Cargo.toml:92 "notify = \"9.0\""，所以同时开两边
+watcher 的 host 只有一份 notify；本 crate 的 rust-version 也随之从 1.89 抬到 1.91）；依赖审计见
+docs/DEPENDENCY_AUDIT.md notify 9.0.0 条目。notify 拉平台 FFI（inotify/FSEvents/ReadDirectoryChangesW）
 加 notify 自身事件线程，批量扫描 host 不应支付，与 ncm/local-cover 同一分离理由。
 
 API 面（src/local_watch.rs）：

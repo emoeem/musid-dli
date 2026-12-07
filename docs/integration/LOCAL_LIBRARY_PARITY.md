@@ -94,7 +94,7 @@ Executed evidence from the 2026-11-20 m5-s9-watcher-event-abstraction slice (rep
 | `cargo clippy --locked --all-targets --all-features -- -D warnings` | clean |
 | `cargo fmt --all` then `cargo fmt --all --check` | completed / clean |
 | `grep -nP '[\x{2013}\x{2014}]' docs/integration/LOCAL_ENHANCEMENT_DESIGN.md` | 0 hits (dash guard) |
-| `cargo tree --locked --features local-watch -e normal` (notify subtree) | notify 8.2.2 → inotify 0.11.5 (+ inotify-sys 0.1.8), libc 0.2.191, log 0.4.35, mio 1.2.5, notify-types 2.2.0, bitflags 2.13.2, walkdir 2.5.0 (already present via `local`); no crossbeam/flume |
+| `cargo tree --locked --features local-watch -e normal` (notify subtree) | as measured 2026-11-20: notify 8.2.2 → inotify 0.11.5 (+ inotify-sys 0.1.8), libc 0.2.191, log 0.4.35, mio 1.2.5, notify-types 2.2.0, bitflags 2.13.2, walkdir 2.5.0 (already present via `local`); no crossbeam/flume. Re-measured 2026-12-07 after the move to notify 9.0.0: inotify 0.11.5 (+ inotify-sys 0.1.8), libc 0.2.191, log 0.4.35, mio 1.2.5, notify-types 2.3.1, bitflags 2.13.2, walkdir 2.5.1 (+ same-file 1.0.6), xxhash-rust 0.8.21; still no crossbeam/flume |
 | `cargo test --locked --all-features` | 721 lib + 1 integration + 1 doc passed, 0 failed |
 | `cargo test --locked --no-default-features` | 69 lib + 1 integration passed, 0 failed (boundary unchanged) |
 | `cargo test --locked --features local tag_write::` | 9 passed (the shared atomic_replace primitive the cache stores through) |

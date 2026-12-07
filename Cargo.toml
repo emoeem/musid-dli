@@ -2,7 +2,7 @@
 name = "musid-dli"
 version = "0.2.1"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.91"
 license = "MIT"
 description = "Modular Rust music metadata, provider aggregation, stream resolution and local music library"
 repository = "https://github.com/emoeem/musid-dli"
@@ -172,8 +172,8 @@ tempfile = { version = "3", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"], optional = true }
 # RustCrypto on the 0.11 line (2026-12-05): a digest output no longer
 # implements `LowerHex`, so a hash is hexed by `hex::encode` where the face
-# already pulls `hex` and by `crate::digest_hex` elsewhere. aes 0.9 is the
-# first release whose MSRV (1.89) equals this crate's rust-version. base64
+# already pulls `hex` and by `crate::digest_hex` elsewhere. aes 0.9 declares
+# MSRV 1.89, well under this crate's floor. base64
 # 0.23 is the major the `lyrics` side already pulls; under `--all-features`
 # a 0.22 stays in the tree for reqwest and ncm2mp3-core, and a sha1 0.10 for
 # rustypipe.
@@ -202,11 +202,16 @@ ncm2mp3-core = { version = "0.3.2", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"], optional = true }
 sha2 = { version = "0.11", optional = true }
 # Filesystem watcher event stream (local_watch, M5 slice s9). Audited
-# 2026-11-20 (docs/DEPENDENCY_AUDIT.md): notify 8.2 (resolved 8.2.0, CC0-1.0,
-# MSRV 1.77 vs this crate's 1.89 gate) — the same major version the upstream
-# voicefox watcher pins (voicefox/Cargo.toml:84 `notify = "8.2"`). Default
-# features keep notify's internal channel on std::sync::mpsc (no
-# crossbeam/flume); the Linux backend is inotify 0.11 (+ inotify-sys) with
+# 2026-11-20 (docs/DEPENDENCY_AUDIT.md), moved to 9.0.0 on 2026-12-05: the
+# same major the upstream voicefox watcher pins (voicefox/Cargo.toml:92
+# `notify = "9.0"`, resolved 9.0.0), so a workspace that enables
+# musid's `local-watch` next to voicefox's own watcher carries one notify
+# instead of two. 9.0 raises the floor: notify 9.0.0 and notify-types 2.3.1
+# both declare rust-version 1.91, which is why this crate's `rust-version`
+# moved from 1.89 to 1.91 rather than the watcher sliding back to 8.2 (8.2.2
+# declares 1.88, and pinning it would re-introduce the second notify).
+# Default features keep notify's internal channel on std::sync::mpsc (no
+# crossbeam/flume); the Linux backend is inotify (+ inotify-sys) with
 # libc/log/notify-types, and walkdir is already in the tree via `local`.
 notify = { version = "9", optional = true }
 

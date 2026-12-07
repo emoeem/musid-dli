@@ -85,15 +85,19 @@ jobs:
           done
 
   msrv:
-    name: MSRV 1.89.0 (all features)
+    name: MSRV 1.91.0 (all features)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
-      - run: rustup toolchain install 1.89.0 --profile minimal --no-self-update
-      - run: rustup run 1.89.0 cargo check --locked --all-features
-      - run: rustup run 1.89.0 cargo test --locked --all-features
+      # The floor is set by the highest rust-version in the locked tree, not by
+      # this crate's own minimum: notify 9.0.0 and notify-types 2.3.1 declare
+      # 1.91. Checked with `cargo metadata --locked --all-features` on
+      # 2026-12-07 (365 packages; the next highest is 1.89.0 from uuid).
+      - run: rustup toolchain install 1.91.0 --profile minimal --no-self-update
+      - run: rustup run 1.91.0 cargo check --locked --all-features
+      - run: rustup run 1.91.0 cargo test --locked --all-features
 
   build:
     name: Build (${{ matrix.os }})
