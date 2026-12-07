@@ -53,8 +53,7 @@ jobs:
         run: |
           set -eu
           tag="${GITHUB_REF#refs/tags/v}"
-          crate="$(cargo metadata --locked --format-version 1 --no-deps \
-            | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')"
+          crate="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')"
           echo "tag=$tag crate=$crate"
           if [ "$tag" != "$crate" ]; then
             echo "::error::tag v$tag does not match Cargo.toml version $crate"
