@@ -22,7 +22,7 @@ use crate::{Error, Result};
 use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
 use lofty::probe::Probe;
 use lofty::properties::FileProperties;
-use lofty::tag::{Accessor, ItemKey, Tag};
+use lofty::tag::{Accessor, Tag};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -325,25 +325,12 @@ pub fn read_embedded_lyrics(path: impl AsRef<Path>) -> Result<Option<String>> {
     Ok(tagged.tags().iter().find_map(embedded_lyric_from_tag))
 }
 
-/// The two lyric keys lofty 0.26 can surface, most generic first.
-///
-/// 0.22 folded every lyrics carrier into `ItemKey::Lyrics`; 0.26 split it so
-/// that ID3v2's USLT frame maps to [`ItemKey::UnsyncLyrics`] (the only one
-/// ID3v2 accepts) while Vorbis `LYRICS`/`©lyr` stay on [`ItemKey::Lyrics`].
-/// A reader has to look at both, otherwise every MP3 loses its lyrics.
-pub(crate) const LYRIC_KEYS: [ItemKey; 2] = [ItemKey::Lyrics, ItemKey::UnsyncLyrics];
-
-/// The lyric key a write has to target for this tag system.
-///
-/// ID3v2/ID3v1 reject `ItemKey::Lyrics` outright (USLT is their only text
-/// carrier), so writing the generic key there drops the text silently;
-/// Vorbis/APE/MP4 keep the generic key.
-pub(crate) fn lyric_key_for(tag_type: lofty::tag::TagType) -> ItemKey {
-    match tag_type {
-        lofty::tag::TagType::Id3v2 | lofty::tag::TagType::Id3v1 => ItemKey::UnsyncLyrics,
-        _ => ItemKey::Lyrics,
-    }
-}
+pub(crate) use crate::lyric_key::LYRIC_KEYS;
+/// Only the tests here reach for the write-side selector (the writer itself
+/// imports it directly from `crate::lyric_key`); importing it unconditionally
+/// leaves the release build with an unused import.
+#[cfg(test)]
+pub(crate) use crate::lyric_key::lyric_key_for;
 
 /// The pure tag-level half of [`read_embedded_lyrics`] (upstream
 /// `embedded_lyric_from_tag`, `metadata.rs:188-190`): the first non-blank

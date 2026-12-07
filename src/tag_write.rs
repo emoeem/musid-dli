@@ -147,7 +147,10 @@ pub fn write_metadata(path: &Path, edit: &MetadataEdit) -> Result<(), String> {
             // only accepts `UnsyncLyrics` (its USLT text frame), every other
             // tag system keeps `Lyrics`. Writing the wrong one silently
             // drops the text on the format that rejects it.
-            tag.insert_text(crate::local::lyric_key_for(tag.tag_type()), lyrics.clone());
+            tag.insert_text(
+                crate::lyric_key::lyric_key_for(tag.tag_type()),
+                lyrics.clone(),
+            );
         }
 
         tagged
@@ -218,7 +221,7 @@ fn verify_written_tags(path: &Path, edit: &MetadataEdit) -> Result<(), String> {
         .as_ref()
         .filter(|lyrics| !lyrics.trim().is_empty())
     {
-        let written = crate::local::LYRIC_KEYS
+        let written = crate::lyric_key::LYRIC_KEYS
             .into_iter()
             .find_map(|key| tag.get_string(key))
             .filter(|value| !value.trim().is_empty())
@@ -413,7 +416,7 @@ mod tests {
         });
         assert_eq!(album.as_deref(), Some("Atomic Album"));
         let lyrics = read_tag_string(&target, |tag| {
-            crate::local::LYRIC_KEYS
+            crate::lyric_key::LYRIC_KEYS
                 .into_iter()
                 .find_map(|key| tag.get_string(key))
                 .map(str::to_string)

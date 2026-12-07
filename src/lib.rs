@@ -37,6 +37,11 @@ pub mod health;
 ))]
 pub(crate) mod inflate;
 pub(crate) mod lrc;
+/// Which `ItemKey` carries lyrics, shared by the reader under `local` and the
+/// writer under `local` or `download` (`src/tag_write.rs:1`; `download` does
+/// not imply `local`).
+#[cfg(any(feature = "local", feature = "download"))]
+pub(crate) mod lyric_key;
 pub mod matcher;
 pub mod models;
 pub mod provider;

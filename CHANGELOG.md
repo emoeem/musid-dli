@@ -21,6 +21,7 @@ Fix round from a second-model review, two judge rounds (2026-12-05). No public i
 
 ### Fixed
 
+- Feature gate: `--no-default-features --features download` did not compile. The lofty 0.26 lyrics split put a `lyric_key_for` call and a `LYRIC_KEYS` read in `src/tag_write.rs` (lines 150, 221, 416), but both names lived in `src/local.rs`, which only compiles under `local`; `download` does not imply `local`. They now live in `src/lyric_key.rs` behind the same gate as `tag_write` (`any(local, download)`), so either feature alone builds and a host can write tags without pulling the whole scan stack. Found by the feature matrix job (run 47800688834), not by the build or the test matrix, which is why it is here.
 - Transport: a retryable network failure, a 429 or a 5xx used to reach the host as the non-retryable `Error::Provider`; it now keeps its class (`Network`, `RateLimited`, `Unavailable`). A reqwest failure printed the whole request URL, signatures included; the URL is no longer in the text.
 - Transport: a response body was buffered without limit (a 64 MiB answer was read whole); the read stops at the cap and fails. Every decompression step in the crate (kugou KRC, kuwo lyrics, migu MRC, qianqian gzip) reads through one bounded reader (`inflate::read_bounded`, 8 MiB).
 - Retry: the transport classifiers and the download engine disagreed about 408 and kept two backoff curves. `retry::is_transient_status` (408, 429, 5xx) answers every reader, and the download piece retry waits on `transport::next_delay`.
