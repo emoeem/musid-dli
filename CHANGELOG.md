@@ -14,6 +14,10 @@ Fix round from a second-model review, two judge rounds (2026-12-05). No public i
 - `Cargo.toml`: `[package.metadata.docs.rs] all-features = true`, so the next published build documents every feature-gated module; categories `api-bindings`, `asynchronous`, `network-programming` next to `multimedia::audio`; `.100x` and `verify` are excluded from the package.
 - `Cargo.lock`: `url` 2.5.9 (RUSTSEC-2026-0592, stack overflow in `Url::origin()` on nested `blob:` URLs; the crate is reached only through non-default features).
 
+### Dependencies
+
+- RustCrypto on the 0.11 line (2026-12-05): `aes` 0.8 to 0.9, `md-5` 0.10 to 0.11, `sha1` 0.10 to 0.11, `sha2` 0.10 to 0.11, and `base64` 0.22 to 0.23. No public item changes: every digest was already returned as a hex string. A hash output no longer implements `LowerHex`, so the hex comes from `hex::encode` where the face pulls `hex` and from the new private `digest_hex` elsewhere; no feature gains a dependency. The all-features lock drops `aes 0.8.4`, `cipher 0.4.4`, `inout 0.1.4`, `md-5 0.10.6` and `sha2 0.10.9` (358 to 355 packages). `aes 0.9` sets its MSRV to 1.89, equal to this crate's `rust-version`. Under `--all-features` a `base64 0.22.1` stays for reqwest 0.12 and ncm2mp3-core 0.3.2, and a `sha1 0.10.7` for rustypipe 0.11.4.
+
 ### Fixed
 
 - Transport: a retryable network failure, a 429 or a 5xx used to reach the host as the non-retryable `Error::Provider`; it now keeps its class (`Network`, `RateLimited`, `Unavailable`). A reqwest failure printed the whole request URL, signatures included; the URL is no longer in the text.
@@ -55,10 +59,16 @@ Fix round from a second-model review, two judge rounds (2026-12-05). No public i
 - Download engine: the MD5 gate reads the finished file once at most (never on a single connection, once on a multipart download, never without an MD5), and a progress handle reused for a second download counts the download at hand. Search: no more than 256 provider searches are open at once (259 providers registered), and the merged result keeps registry order when every provider answers the same song.
 - `verify/ledger.tsv` (the `100x verify` ledger): one row per property of the changed logic with its level, and a failing run on a planted defect per row under `verify/red/`; `100x verify status` reruns them. Two rows joined with the second review round (stdout carries the protocol only; the answer queue is bounded) and three with the open items (the MD5 gate, a transfer's own byte count, the search fan-out), so the ledger has 24 rows and `100x verify mutate` has planted 77 single-edit defects across them; every one is caught, none by a timeout. The folder is excluded from the package.
 
+- Dev-only tooling on the same line: `qrcode` 0.14 to 0.15 and `rqrr` 0.7 to 0.11 (the smoke examples' terminal QR and the PNG round-trip test). Neither is compiled into the library; `cargo test --all-features` covers both paths. `cargo update` also lifted 50 transitive packages (rustls 0.23.48, hyper 1.13, uuid 1.29.3, regex 1.13.2, walkdir 2.5.1 and the rest).
+- The lock pin in `src/lyrics.rs` names the audited lyrics-helper line as 0.6 now; it was still asserting 0.5 and failed on the upgraded lock.
+
+- `digest_hex::lower` has a known-answer test; the kugou login-signature test and the two download MD5 tests hex their expected digest per byte, so they do not depend on the helper the code formats with.
+
 ### Docs
 
 - README (both languages), the transport module docs and `docs/integration/TRANSPORT_DESIGN.md`: nine providers take one handle through `with_transport`; QQ Music and Migu take two through `with_transports`.
 - The README no longer leaves loading a user script to the host (the engine runs it; putting a `JsBridgeProvider` on the engine is host-side), and `docs/LX_JS_BRIDGE.md` says once what the engine may read and has a row on stdout.
+- `docs/integration/FEATURE_DEPENDENCY_MATRIX.md` and `docs/DEPENDENCY_AUDIT.md` name the versions of the RustCrypto 0.11 line and mark the `aes` and `base64` version-difference pairs closed on musid's side.
 
 ## 0.2.1 (2026-11-22)
 

@@ -202,7 +202,7 @@ pub fn read_metadata_with_policy(
 /// finalizes on top of it (LOCAL_ENHANCEMENT_DESIGN.md §3.9).
 pub(crate) fn read_metadata_inner(
     path: &Path,
-) -> std::result::Result<LocalMetadata, lofty::error::LoftyError> {
+) -> std::result::Result<LocalMetadata, lofty::error::FileParseError> {
     let tagged = Probe::open(path)?.read()?;
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
     let audio = audio_spec_for(&tagged, tagged.properties());
@@ -325,11 +325,33 @@ pub fn read_embedded_lyrics(path: impl AsRef<Path>) -> Result<Option<String>> {
     Ok(tagged.tags().iter().find_map(embedded_lyric_from_tag))
 }
 
+/// The two lyric keys lofty 0.26 can surface, most generic first.
+///
+/// 0.22 folded every lyrics carrier into `ItemKey::Lyrics`; 0.26 split it so
+/// that ID3v2's USLT frame maps to [`ItemKey::UnsyncLyrics`] (the only one
+/// ID3v2 accepts) while Vorbis `LYRICS`/`©lyr` stay on [`ItemKey::Lyrics`].
+/// A reader has to look at both, otherwise every MP3 loses its lyrics.
+pub(crate) const LYRIC_KEYS: [ItemKey; 2] = [ItemKey::Lyrics, ItemKey::UnsyncLyrics];
+
+/// The lyric key a write has to target for this tag system.
+///
+/// ID3v2/ID3v1 reject `ItemKey::Lyrics` outright (USLT is their only text
+/// carrier), so writing the generic key there drops the text silently;
+/// Vorbis/APE/MP4 keep the generic key.
+pub(crate) fn lyric_key_for(tag_type: lofty::tag::TagType) -> ItemKey {
+    match tag_type {
+        lofty::tag::TagType::Id3v2 | lofty::tag::TagType::Id3v1 => ItemKey::UnsyncLyrics,
+        _ => ItemKey::Lyrics,
+    }
+}
+
 /// The pure tag-level half of [`read_embedded_lyrics`] (upstream
 /// `embedded_lyric_from_tag`, `metadata.rs:188-190`): the first non-blank
-/// `ItemKey::Lyrics` string in this tag, trimmed.
+/// lyric string in this tag, trimmed.
 fn embedded_lyric_from_tag(tag: &Tag) -> Option<String> {
-    tag.get_strings(&ItemKey::Lyrics)
+    LYRIC_KEYS
+        .into_iter()
+        .flat_map(|key| tag.get_strings(key))
         .map(str::trim)
         .find(|lyric| !lyric.is_empty())
         .map(ToOwned::to_owned)
@@ -739,14 +761,19 @@ mod tests {
     #[test]
     fn embedded_lyric_from_tag_trims_and_skips_blank_values() {
         let mut tag = Tag::new(TagType::Id3v2);
-        tag.insert_text(ItemKey::Lyrics, " \n[00:01.00]歌词\n ".to_string());
+        // ID3v2 only carries lyrics in `UnsyncLyrics`; writing the generic
+        // key on this tag type is a no-op in lofty 0.26.
+        tag.insert_text(
+            lyric_key_for(TagType::Id3v2),
+            " \n[00:01.00]歌词\n ".to_string(),
+        );
         assert_eq!(
             embedded_lyric_from_tag(&tag).as_deref(),
             Some("[00:01.00]歌词")
         );
 
         let mut blank = Tag::new(TagType::Id3v2);
-        blank.insert_text(ItemKey::Lyrics, "  \t\n ".to_string());
+        blank.insert_text(lyric_key_for(TagType::Id3v2), "  \t\n ".to_string());
         assert_eq!(embedded_lyric_from_tag(&blank), None);
         assert_eq!(embedded_lyric_from_tag(&Tag::new(TagType::Id3v2)), None);
     }

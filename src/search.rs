@@ -4,7 +4,7 @@ use crate::{
     models::Track,
     provider::{SearchQuery, TrackSearch},
 };
-use futures::{StreamExt, stream};
+use futures::{StreamExt, stream::FuturesUnordered};
 use std::{
     collections::HashSet,
     sync::{Arc, atomic::AtomicBool, atomic::Ordering},
@@ -149,24 +149,51 @@ async fn aggregate_search_inner(
     // go back into registry order before they are merged: the dedup below
     // keeps the first track of a kind, so which one that is must not depend
     // on which provider answered first.
-    let mut answers: Vec<(usize, Result<Vec<Track>, ProviderSearchError>)> =
-        stream::iter(registry.search_providers())
-            .enumerate()
-            .map(|(index, provider)| async move {
-                let result = search_provider(
-                    provider,
-                    query,
-                    max_pages,
-                    options.timeout,
-                    options.cancel.as_ref(),
-                    health,
-                )
-                .await;
-                (index, result)
-            })
-            .buffer_unordered(SEARCH_FANOUT_LIMIT)
-            .collect()
-            .await;
+    //
+    // The window is a hand-rolled `FuturesUnordered` rather than
+    // `stream::iter(..).map(..).buffer_unordered(..)`. The combinator version
+    // needs a closure that returns an `async` block over `Arc<dyn
+    // TrackSearch>`, and rustc infers that closure's signature with the trait
+    // object's region still generic, then refuses the whole aggregate as
+    // "`FnOnce` is not general enough" — which in a host crate surfaces as
+    // "`Send` is not general enough" and makes the future unusable from a
+    // spawned task. Building the futures directly leaves no closure to
+    // generalise over, and the future stays `Send`.
+    let mut providers = {
+        let slots: Vec<Arc<dyn TrackSearch>> = registry.search_providers().cloned().collect();
+        slots.into_iter().enumerate()
+    };
+    let cancel = options.cancel.as_ref();
+    let mut jobs = FuturesUnordered::new();
+    for _ in 0..SEARCH_FANOUT_LIMIT {
+        let Some((index, provider)) = providers.next() else {
+            break;
+        };
+        jobs.push(search_slot(
+            index,
+            provider,
+            query,
+            max_pages,
+            options.timeout,
+            cancel,
+            health,
+        ));
+    }
+    let mut answers: Vec<(usize, Result<Vec<Track>, ProviderSearchError>)> = Vec::new();
+    while let Some(answer) = jobs.next().await {
+        answers.push(answer);
+        if let Some((index, provider)) = providers.next() {
+            jobs.push(search_slot(
+                index,
+                provider,
+                query,
+                max_pages,
+                options.timeout,
+                cancel,
+                health,
+            ));
+        }
+    }
     answers.sort_by_key(|(index, _)| *index);
     let mut tracks = Vec::new();
     let mut failures = Vec::new();
@@ -190,6 +217,24 @@ async fn aggregate_search_inner(
         deduplicate_tracks_with_bucket(&mut tracks, options.dedup_duration_bucket_secs);
     }
     AggregatedSearch { tracks, failures }
+}
+
+/// One registry slot's job, paired with its index so the answers can be put
+/// back into registry order. A named function rather than an `async` block
+/// inside `.map`: the block's inferred closure signature carries the trait
+/// object's region and rustc then rejects the combinator as "`FnOnce` is not
+/// general enough" (see the note at the call site).
+async fn search_slot(
+    index: usize,
+    provider: Arc<dyn TrackSearch + 'static>,
+    query: &SearchQuery,
+    max_pages: u32,
+    timeout: Duration,
+    cancel: Option<&SearchCancelToken>,
+    health: Option<&ProviderHealthMonitor>,
+) -> (usize, Result<Vec<Track>, ProviderSearchError>) {
+    let result = search_provider(&provider, query, max_pages, timeout, cancel, health).await;
+    (index, result)
 }
 
 /// One provider's job: its pages in turn until the source has no more, the

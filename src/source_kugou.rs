@@ -6,6 +6,7 @@
 //! session with `token`/`userid`/`KUGOU_API_MID` cookies. QR login, playlists,
 //! albums, artists, charts and link parsing remain pending
 //! (see docs/SOURCE_QQ_MUSIC_AUDIT.md).
+use crate::digest_hex;
 use crate::inflate::read_bounded;
 use crate::{
     Error, ErrorDetail, Result,
@@ -843,7 +844,7 @@ impl KugouProvider {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_nanos())
                     .unwrap_or_default();
-                format!("{:x}", Md5::digest(nonce.to_string().as_bytes())).to_uppercase()
+                digest_hex::lower(&Md5::digest(nonce.to_string().as_bytes())).to_uppercase()
             });
         let clienttime = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -941,10 +942,9 @@ impl KugouProvider {
 /// `key` parameter of the v5 request:
 /// md5(hash + LITE_KEY + appid + mid + userid).
 fn v5_access_key(hash: &str, mid: &str, user_id: &str) -> String {
-    format!(
-        "{:x}",
-        Md5::digest(format!("{hash}{LITE_KEY}{LITE_APP_ID}{mid}{user_id}").as_bytes())
-    )
+    digest_hex::lower(&Md5::digest(
+        format!("{hash}{LITE_KEY}{LITE_APP_ID}{mid}{user_id}").as_bytes(),
+    ))
 }
 /// v5 signature preimage: parameters sorted by key, joined as `k=v` with no
 /// separator.
@@ -959,10 +959,9 @@ fn v5_canonical_params(params: &[(&str, String)]) -> String {
 /// v5 signature: the canonical parameter string sandwiched between LITE_SIGN
 /// keys and MD5'd.
 fn v5_signature(params: &[(&str, String)]) -> String {
-    format!(
-        "{:x}",
-        Md5::digest(format!("{LITE_SIGN}{}{LITE_SIGN}", v5_canonical_params(params)).as_bytes())
-    )
+    digest_hex::lower(&Md5::digest(
+        format!("{LITE_SIGN}{}{LITE_SIGN}", v5_canonical_params(params)).as_bytes(),
+    ))
 }
 #[async_trait]
 impl LyricsProvider for KugouProvider {
@@ -1422,10 +1421,9 @@ fn kugou_login_sign(params: &BTreeMap<String, String>) -> String {
         .iter()
         .map(|(key, value)| format!("{key}={value}"))
         .collect();
-    format!(
-        "{:x}",
-        Md5::digest(format!("{LOGIN_SIGN_KEY}{joined}{LOGIN_SIGN_KEY}").as_bytes())
-    )
+    digest_hex::lower(&Md5::digest(
+        format!("{LOGIN_SIGN_KEY}{joined}{LOGIN_SIGN_KEY}").as_bytes(),
+    ))
 }
 fn status_from_code(code: i64) -> QrLoginStatus {
     match code {
@@ -2588,10 +2586,13 @@ mod tests {
         params.insert("a".into(), "1".into());
         let signature = kugou_login_sign(&params);
         assert_eq!(signature.len(), 32);
-        let expected = format!(
-            "{:x}",
+        // The expected digest is hexed per byte here, not through
+        // `digest_hex`, so the test also pins the format the helper returns.
+        let expected: String =
             Md5::digest(format!("{LOGIN_SIGN_KEY}a=1b=2{LOGIN_SIGN_KEY}").as_bytes())
-        );
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
         assert_eq!(signature, expected);
     }
     #[test]

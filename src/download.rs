@@ -56,6 +56,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use crate::digest_hex;
 use crate::error::{Error, ErrorCategory, ErrorDetail};
 use crate::models::StreamInfo;
 use crate::transport::{RetryPolicy, next_delay};
@@ -761,7 +762,7 @@ impl DownloadEngine {
         }
         Ok(FinishedTransfer {
             written,
-            md5: hasher.map(|hasher| format!("{:x}", hasher.finalize())),
+            md5: hasher.map(|hasher| digest_hex::lower(&hasher.finalize())),
         })
     }
 
@@ -1108,7 +1109,7 @@ fn md5_of_file(path: &Path) -> Result<String, DownloadError> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(digest_hex::lower(&hasher.finalize()))
 }
 
 impl DownloadEngine {
@@ -2766,7 +2767,13 @@ mod http_tests {
     async fn md5_verification_gates_the_finished_file() {
         use md5::Digest as _;
         let audio = sample_audio(1024 * 1024);
-        let good = format!("{:x}", md5::Md5::new_with_prefix(&audio).finalize());
+        // Hexed per byte, not through `digest_hex`: the expected value stays
+        // independent of the helper the engine formats its digest with.
+        let good: String = md5::Md5::new_with_prefix(&audio)
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
         let Some(server) = spawn_test_server(audio.clone(), RangeMode::Supported).await else {
             return;
         };
@@ -2798,7 +2805,13 @@ mod http_tests {
     async fn the_md5_gate_reads_the_finished_file_once_at_most() {
         use md5::Digest as _;
         let audio = sample_audio(3 * 1024 * 1024 + 7);
-        let good = format!("{:x}", md5::Md5::new_with_prefix(&audio).finalize());
+        // Hexed per byte, not through `digest_hex`: the expected value stays
+        // independent of the helper the engine formats its digest with.
+        let good: String = md5::Md5::new_with_prefix(&audio)
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
         let Some(server) = spawn_test_server(audio.clone(), RangeMode::Supported).await else {
             return;
         };

@@ -12,7 +12,7 @@ name. Resolved versions read from `Cargo.lock` of the same session.
 
 | Feature face | Unique crates | Delta over `lyrics` | Notables |
 |---|---|---|---|
-| `lyrics` (lyrics-helper 0.5.1, default-features = false) | 98 | baseline | lyrics-core -> ferrous-opencc -> fst + rkyv (OpenCC dictionaries, part of the parse face, not slimmable), tokio, and lyrics-crypto -> aes 0.9.4 |
+| `lyrics` (lyrics-helper 0.6.3, default-features = false) | 98 | baseline | lyrics-core -> ferrous-opencc -> fst + rkyv (OpenCC dictionaries, part of the parse face, not slimmable), tokio, and lyrics-crypto -> aes 0.9.4 |
 | `lyrics-cache` (M6) | 98 | **0** | pure gate feature over `lyrics`; tree identical to `lyrics` line for line (`diff` empty) |
 | `lyrics-search` (lyrics-helper/search) | 216 | +118 | **reqwest 0.13.5 alongside musid's reqwest 0.12.28 (double major, Cargo.lock:2180-2181 and 2218-2219)**, base64 0.23.1 alongside 0.22.1 (Cargo.lock:128-135), aws-lc-sys 0.47.0 native build (Cargo.lock:115-116), hyper/rustls stack, rustls-platform-verifier 0.7.1, syn 2.0.119 and 3.0.10 in one graph |
 
@@ -29,10 +29,12 @@ part of them; the search face carries the HTTP stack):
   (lyrics-search 0.5.1, Cargo.lock:1482-1499). Verified in one graph:
   `cargo tree --locked --no-default-features --features source-netease,lyrics-search`
   lists both majors; `--duplicates` shows them side by side.
-- base64 0.22.1 (musid) vs 0.23.1 (lyrics-parsers/lyrics-search).
+- base64 0.22.1 (musid) vs 0.23.1 (lyrics-parsers/lyrics-search). Closed on musid's side 2026-12-05: musid requires base64 0.23; a 0.22.1 stays under `--all-features` for reqwest 0.12 and ncm2mp3-core 0.3.2.
 - aes 0.8.4 (netease streaming) vs aes 0.9.4, which rides the `lyrics` parse
   face itself via lyrics-crypto 0.5.1 - not only the `ncm` feature as the
-  2026-11-16 note assumed.
+  2026-11-16 note assumed. Closed 2026-12-05: netease streaming is on aes
+  0.9 as well, so one aes (0.9.4) serves lyrics-crypto, ncm2mp3-core and
+  netease.
 - syn 2.0.119 (rkyv/phf derive stack) vs syn 3.0.10 (musid's own proc-macro
   stack), both inside the `lyrics` face.
 - tokio unifies at 1.54.1, but lyrics-search's manifest requests tokio
@@ -83,7 +85,7 @@ on this session's numbers:
 The audit premise is pinned by a unit test:
 `cargo_lock_pins_the_audited_dual_reqwest_stack` (src/lyrics.rs, gated
 `lyrics-search`) parses `Cargo.lock` at compile time and fails when the dual
-reqwest/base64 majors, the audited lyrics-helper 0.5.x release or the
+reqwest/base64 majors, the audited lyrics-helper 0.6.x release or the
 searcher's reqwest 0.13 dependency changes either way - forcing this entry
 and the keep-vs-replace decision to be revisited instead of the graph
 drifting silently.
@@ -96,7 +98,7 @@ Audit date: 2026-11-16. Decisions distinguish verified embeddable crates from pr
 |---|---|---|
 | RustyPipe 0.11.4 | Published Rust library, GPL-3.0, Rust 1.67.1 MSRV; YouTube Music search, track details, albums, artists, playlists, charts, lyrics and audio stream models; optional TLS features | **Integrated as optional source-youtube-music feature.** Search + audio URL resolver compile. Runtime stream reliability requires Botguard/PO-token and live tests; provider uses a dedicated cache directory. |
 | ytmusicapi | Python YouTube Music client, not a Rust crate/library | **Not a direct dependency.** Consider only as a separately managed service/bridge if RustyPipe coverage proves insufficient. |
-| lyrics-helper 0.5.1 | Apache-2.0, Rust 1.85 declaration, parser/generator/decryption facade; default network search can be disabled | **Adopted for offline lyrics facade.** Network search is a separate optional lyrics-search feature. |
+| lyrics-helper 0.6.3 | Apache-2.0, Rust 1.89 declaration, parser/generator/decryption facade; default network search can be disabled | **Adopted for offline lyrics facade.** Network search is a separate optional lyrics-search feature. |
 | ncm-api-rs 0.1.0 | Rust SDK with public create_client/ApiClient/Query API, 300+ endpoint claims, reqwest 0.12; docs coverage 45.92%, 0 of 37 items with examples; one published release (2026-04-07); WTFPL reported by upstream README | **Candidate only; do not replace VoiceFox Netease yet.** It is embeddable, but documentation and release maturity are weak; compare cookie/session compatibility and endpoint parity first. |
 | ncmapi 1.0.0 | Public NcmClient and focused discovery/library/profile services; MIT; reqwest 0.13 + OpenSSL; docs coverage 33.77%; release 2026-08-26 | **Candidate only.** Clean service architecture, but adds OpenSSL and a newer HTTP stack; migration from legacy ncmapi 0.1.x is breaking. |
 | netease-music 0.1.1 | Stateful NeteaseMusicClient, cookie capture, QR login, search, song URLs, lyrics, playlist and user APIs; reqwest 0.12; docs coverage 0.61% | **Candidate only.** Promising session behavior but very weak API documentation and a synchronous surface; test cross-platform TLS and async adapter overhead. |
@@ -106,7 +108,7 @@ Audit date: 2026-11-16. Decisions distinguish verified embeddable crates from pr
 | ncm2mp3 / ncm-core | Workspace separates a Rust core library from CLI; Apache-2.0; release v0.3.2 surfaced | **P4 audit candidate.** Verify actual public exports, package publication, stream-to-Write API, malformed-input bounds and fixture coverage before adding a path/git dependency. |
 | lofty 0.22.4 | Already used by VoiceFox; metadata reader/writer | **Adopted for local metadata.** |
 | image 0.25.10 | crates.io, MIT OR Apache-2.0, MSRV 1.88; decode-only usage: png (already in the tree via the dev-dependency) plus jpeg (zune-jpeg 0.5.15 / zune-core 0.5.3, MIT OR Apache-2.0 OR Zlib, MSRV 1.75); no default features, no network, no encoder pulled beyond the enabled formats | **Adopted 2026-11-20 (m5-s8) behind feature `local-cover`.** Only the decode-validation face (probe_dimensions) and the test PNG/JPEG synthesis use it; the compile/size weight stays off the default `local` feature, same rationale as ncm. |
-| sha2 0.10.9 | crates.io, MIT OR Apache-2.0, pure Rust (RustCrypto); transitive cpufeatures 0.2.17 only; no network | **Adopted 2026-11-20 (m5-s8) behind feature `local-cover`.** Hashes the cover cache key (audio path bytes + picture bytes, sha256, the upstream cover_cache recipe); hex encoding is written in std (the `hex` crate is not pulled for this face). |
+| sha2 0.10.9 | crates.io, MIT OR Apache-2.0, pure Rust (RustCrypto); transitive cpufeatures 0.2.17 only; no network | **Adopted 2026-11-20 (m5-s8) behind feature `local-cover`.** Hashes the cover cache key (audio path bytes + picture bytes, sha256, the upstream cover_cache recipe); hex encoding is written in std (the `hex` crate is not pulled for this face). Bumped to sha2 0.11.3 on 2026-12-05 with the rest of the RustCrypto 0.11 line (MSRV 1.88); the hex now comes from the crate-wide `digest_hex`. |
 | notify 8.2.2 | crates.io (notify-rs/notify), CC0-1.0, rust-version 1.88 (below this crate's 1.89 CI gate); the same major the upstream voicefox watcher pins (`voicefox/Cargo.toml:84` `notify = "8.2"`, which resolves 8.2.0 in the upstream lock); Linux subtree measured live via `cargo tree --locked --features local-watch -e normal`: inotify 0.11.5 (+ inotify-sys 0.1.8), libc 0.2.191, log 0.4.35, mio 1.2.5, notify-types 2.2.0, bitflags 2.13.2, walkdir 2.5.0 (already in the tree via `local`); default features keep notify's internal channel on std::sync::mpsc (`notify 8.2 lib.rs:170-183`; the `crossbeam-channel`/`flume` features stay off); Windows backend windows-sys, macOS fsevent-sys (default `macos_fsevent`); no network, no transcoder | **Adopted 2026-11-20 (m5-s9) behind feature `local-watch`.** Only the watcher event-stream abstraction (`src/local_watch.rs`) pulls the platform FFI backends (inotify/FSEvents/ReadDirectoryChangesW) and notify's event thread; hosts that only batch-scan keep zero watcher cost, the same separation rationale as `ncm`/`local-cover`. Delivery face is callback or std::sync::mpsc; zero tokio/runtime. |
 | walkdir 2.x | Already used by VoiceFox | **Adopted for local scanning.** |
 | cue-rw 0.2.1 | Already used by VoiceFox | **Preserve existing implementation; wrap after fixture parity.** |

@@ -274,7 +274,8 @@ impl DirSignature {
 
 /// Why a source failed. Stage-based classification: walk/stat errors split by
 /// the io error kind; lofty reads split IO from parse through
-/// `lofty::error::ErrorKind::Io`; the CUE pipeline reports `Parse`.
+/// the `std::io::Error` found on the `lofty::error::FileParseError` source
+/// chain; the CUE pipeline reports `Parse`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScanFailureKind {
     Permission,
@@ -1373,11 +1374,20 @@ fn classify_io(error: &std::io::Error) -> ScanFailureKind {
     }
 }
 
-fn classify_lofty(error: &lofty::error::LoftyError) -> ScanFailureKind {
-    match error.kind() {
-        lofty::error::ErrorKind::Io(io) => classify_io(io),
-        _ => ScanFailureKind::Parse,
+/// lofty 0.26 dropped the flat `LoftyError`/`ErrorKind` pair: every parse
+/// failure is now a concrete `FileParseError` carrying the real cause in its
+/// `source()` chain. Walk that chain for the first `std::io::Error` so an
+/// unreadable file still reports Permission/Io instead of being flattened
+/// into Parse (LOCAL_ENHANCEMENT_DESIGN.md §3.3).
+fn classify_lofty(error: &lofty::error::FileParseError) -> ScanFailureKind {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(error);
+    while let Some(inner) = source {
+        if let Some(io) = inner.downcast_ref::<std::io::Error>() {
+            return classify_io(io);
+        }
+        source = inner.source();
     }
+    ScanFailureKind::Parse
 }
 
 fn parse_source(job: &ParseJob) -> std::result::Result<Vec<ScanEntry>, ScanFailure> {

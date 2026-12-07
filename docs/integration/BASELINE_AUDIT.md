@@ -79,7 +79,7 @@ Command run: `cargo metadata --locked --no-deps --format-version 1 | python3 -c 
 | default | Cargo.toml:19 | local, lyrics, session-file | v0.1.0 | Implemented, tested, CI verified locally (see 2.3), not on GitHub |
 | local | Cargo.toml:20 | lofty, walkdir, cue-rw, encoding_rs | v0.1.0 | Implemented (src/local.rs, src/formats_cue.rs), tested |
 | ncm | Cargo.toml:23 | dep:ncm2mp3-core 0.3.2 (Cargo.toml:75, pinned to the audited release) | 2026-11-18 | Implemented (src/formats_ncm.rs), tested (see 2.3) |
-| lyrics | Cargo.toml:24 | dep:lyrics-helper 0.5.1 | v0.1.0 | Implemented (src/lyrics.rs) |
+| lyrics | Cargo.toml:24 | dep:lyrics-helper 0.6.3 | v0.1.0 | Implemented (src/lyrics.rs) |
 | lyrics-search | Cargo.toml:25 | lyrics + lyrics-helper/search | v0.1.0 | Implemented |
 | session-file | Cargo.toml:26 | dep:tempfile | v0.1.0 | Implemented (src/session_file.rs) |
 | source-youtube-music | Cargo.toml:27 | dep:rustypipe 0.11.4 | v0.1.0 | Implemented compile-only; live search/playback and Botguard/PO-token NOT verified (docs/IMPLEMENTATION_STATUS.md:26) |

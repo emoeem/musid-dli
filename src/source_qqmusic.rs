@@ -421,7 +421,7 @@ fn zzc_sign(body: &str) -> String {
         89, 39, 179, 150, 218, 82, 58, 252, 177, 52, 186, 123, 120, 64, 242, 133, 143, 161, 121,
         179,
     ];
-    let digest = format!("{:x}", Sha1::digest(body.as_bytes()));
+    let digest = hex::encode(Sha1::digest(body.as_bytes()));
     let pick = |indexes: &[usize]| {
         indexes
             .iter()

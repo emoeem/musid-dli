@@ -20,7 +20,7 @@ use crate::{
 };
 use aes::{
     Aes128,
-    cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray},
+    cipher::{Array, BlockCipherEncrypt, KeyInit},
 };
 use async_trait::async_trait;
 use md5::{Digest, Md5};
@@ -331,18 +331,17 @@ fn netease_code_of(value: &Value) -> (i64, String) {
 }
 fn eapi_encrypt(path: &str, payload: &Value) -> Result<String> {
     let text = serde_json::to_string(payload)?;
-    let digest = format!(
-        "{:x}",
-        Md5::digest(format!("nobody{path}use{text}md5forencrypt").as_bytes())
-    );
+    let digest = hex::encode(Md5::digest(
+        format!("nobody{path}use{text}md5forencrypt").as_bytes(),
+    ));
     let input = format!("{path}-36cd479b6b5-{text}-36cd479b6b5-{digest}");
     let pad = 16 - input.len() % 16;
     let mut bytes = input.into_bytes();
     bytes.extend(std::iter::repeat_n(pad as u8, pad));
-    let cipher = Aes128::new(GenericArray::from_slice(b"e82ckenh8dichen8"));
+    let cipher = Aes128::new(&Array::from(*b"e82ckenh8dichen8"));
     let mut encrypted = Vec::with_capacity(bytes.len());
     for block in bytes.as_chunks::<16>().0 {
-        let mut block = GenericArray::clone_from_slice(block);
+        let mut block = Array::from(*block);
         cipher.encrypt_block(&mut block);
         encrypted.extend_from_slice(&block);
     }

@@ -11,6 +11,20 @@
 #![cfg_attr(feature = "source-netease", doc = include_str!("../README.md"))]
 
 pub mod cache;
+/// Lowercase hex of a hash output, std only.
+///
+/// RustCrypto 0.11 dropped `LowerHex` on a digest output, so
+/// `format!("{:x}", digest)` stopped compiling. The faces that already pull
+/// `hex` call `hex::encode`; this module serves the ones that do not, so no
+/// feature gains a dependency.
+#[cfg(any(
+    feature = "source-bilibili",
+    feature = "source-kugou",
+    feature = "source-migu",
+    feature = "download",
+    feature = "local-cover",
+))]
+pub(crate) mod digest_hex;
 pub mod error;
 pub mod formats;
 pub mod health;

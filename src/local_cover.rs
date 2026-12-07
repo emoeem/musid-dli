@@ -27,9 +27,9 @@
 //!   never silently destroyed) and the symlink-target refusal apply. The
 //!   decode check runs on the staged temp before the rename, so a corrupt
 //!   write never lands in the cache.
-//! - The hex encoding of the hash is written by hand (std-only) instead of
-//!   pulling `hex`; the digest itself is sha256 exactly like upstream
-//!   (`content_hash`, `cover_cache.rs:50-53`).
+//! - The hex encoding of the hash is the crate's std-only `digest_hex`
+//!   instead of pulling `hex`; the digest itself is sha256 exactly like
+//!   upstream (`content_hash`, `cover_cache.rs:50-53`).
 //! - The extraction tag is the musid read-layer convention
 //!   `primary_tag().or_else(first_tag())` (the same tag the raw read behind
 //!   [`crate::local::read_metadata`] picks) while upstream
@@ -117,18 +117,7 @@ pub struct CoverScanOptions {
 /// key (audio path or picture bytes) produces a different one.
 pub fn content_hash(key: &[u8]) -> String {
     use sha2::Digest;
-    to_hex(&sha2::Sha256::digest(key))
-}
-
-/// std-only lowercase hex; the upstream cover cache reaches the same
-/// string via `hex::encode`, which musid does not pull for this face.
-fn to_hex(bytes: &[u8]) -> String {
-    let mut hex = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        hex.push(char::from_digit((byte >> 4).into(), 16).unwrap_or('0'));
-        hex.push(char::from_digit((byte & 0x0f).into(), 16).unwrap_or('0'));
-    }
-    hex
+    crate::digest_hex::lower(&sha2::Sha256::digest(key))
 }
 
 /// Cache path for one embedded cover, under the **host-specified** cache
@@ -168,7 +157,7 @@ pub fn probe_dimensions(path: impl AsRef<Path>) -> Option<(u32, u32)> {
 /// a file without any tag or picture is `Ok(None)`.
 pub fn embedded_cover_bytes(
     path: impl AsRef<Path>,
-) -> std::result::Result<Option<Vec<u8>>, lofty::error::LoftyError> {
+) -> std::result::Result<Option<Vec<u8>>, lofty::error::FileParseError> {
     let tagged = Probe::open(path.as_ref())?.read()?;
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
     Ok(tag

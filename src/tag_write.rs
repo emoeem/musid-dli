@@ -103,7 +103,7 @@ pub fn write_metadata(path: &Path, edit: &MetadataEdit) -> Result<(), String> {
         use lofty::config::WriteOptions;
         use lofty::file::{AudioFile, TaggedFileExt};
         use lofty::picture::Picture;
-        use lofty::tag::{Accessor, ItemKey, Tag};
+        use lofty::tag::{Accessor, Tag};
 
         // Stage: work on a byte copy of the source. `fs::copy` also carries
         // the file permissions over, so the replacement keeps the mode.
@@ -115,7 +115,10 @@ pub fn write_metadata(path: &Path, edit: &MetadataEdit) -> Result<(), String> {
 
         if tagged.primary_tag_mut().is_none() {
             let tag_type = tagged.primary_tag_type();
-            if !tagged.supports_tag_type(tag_type) {
+            // lofty 0.26: `supports_tag_type()` became
+            // `tag_support() -> TagSupport`, whose `Unsupported`/`ReadOnly`
+            // variants are exactly the cases the old bool rejected.
+            if !tagged.tag_support(tag_type).is_writable() {
                 return Err(format!("{} does not support tag writing", path.display()));
             }
             tagged.insert_tag(Tag::new(tag_type));
@@ -140,7 +143,11 @@ pub fn write_metadata(path: &Path, edit: &MetadataEdit) -> Result<(), String> {
         if let Some(lyrics) = edit.lyrics.as_ref()
             && !lyrics.trim().is_empty()
         {
-            tag.insert_text(ItemKey::Lyrics, lyrics.clone());
+            // lofty 0.26 split the old single `Lyrics` key in two: ID3v2
+            // only accepts `UnsyncLyrics` (its USLT text frame), every other
+            // tag system keeps `Lyrics`. Writing the wrong one silently
+            // drops the text on the format that rejects it.
+            tag.insert_text(crate::local::lyric_key_for(tag.tag_type()), lyrics.clone());
         }
 
         tagged
@@ -164,7 +171,7 @@ pub fn write_metadata(path: &Path, edit: &MetadataEdit) -> Result<(), String> {
 /// one the rename promotes to the source file.
 fn verify_written_tags(path: &Path, edit: &MetadataEdit) -> Result<(), String> {
     use lofty::file::TaggedFileExt;
-    use lofty::tag::{Accessor, ItemKey};
+    use lofty::tag::Accessor;
 
     let tagged = lofty::read_from_path(path)
         .map_err(|error| format!("post-write verification failed to read tags: {error}"))?;
@@ -211,8 +218,9 @@ fn verify_written_tags(path: &Path, edit: &MetadataEdit) -> Result<(), String> {
         .as_ref()
         .filter(|lyrics| !lyrics.trim().is_empty())
     {
-        let written = tag
-            .get_string(&ItemKey::Lyrics)
+        let written = crate::local::LYRIC_KEYS
+            .into_iter()
+            .find_map(|key| tag.get_string(key))
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| "post-write verification lost the lyrics".to_string())?;
         if written != lyrics.as_str() {
@@ -405,7 +413,9 @@ mod tests {
         });
         assert_eq!(album.as_deref(), Some("Atomic Album"));
         let lyrics = read_tag_string(&target, |tag| {
-            tag.get_string(&lofty::tag::ItemKey::Lyrics)
+            crate::local::LYRIC_KEYS
+                .into_iter()
+                .find_map(|key| tag.get_string(key))
                 .map(str::to_string)
         });
         assert_eq!(lyrics.as_deref(), Some("[00:01.00]原子写歌词"));

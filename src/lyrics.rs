@@ -650,11 +650,11 @@ mod tests {
         );
     }
 
-    /// m6-lyrics-helper-audit pin (docs/DEPENDENCY_AUDIT.md 2026-11-20): the
-    /// accepted cost of the `lyrics-search` face is the lyrics-helper 0.5.1
-    /// search stack shipping its own HTTP stack, reqwest 0.13.x with base64
-    /// 0.23.x, alongside musid's reqwest 0.12.x with base64 0.22.x (a
-    /// version-difference pair of dual majors, Cargo.lock). This test parses
+    /// m6-lyrics-helper-audit pin (docs/DEPENDENCY_AUDIT.md 2026-11-20,
+    /// re-read 2026-12-05 against lyrics-helper 0.6.3): the accepted cost of
+    /// the `lyrics-search` face is the searcher shipping its own HTTP stack,
+    /// reqwest 0.13.x with base64 0.23.x, alongside musid's own reqwest (0.12
+    /// until the 0.13 bump lands). This test parses
     /// Cargo.lock (compile-time `include_str!`, feature-independent) and
     /// fails when the audited premise changes either way: musid moving past
     /// reqwest 0.12, lyrics-helper dropping or re-versioning its reqwest
@@ -727,7 +727,7 @@ mod tests {
             "exactly one lyrics-helper resolution is audited"
         );
         assert!(
-            helper[0].starts_with("0.5."),
+            helper[0].starts_with("0.6."),
             "audited lyrics-helper release drifted: {helper:?}"
         );
         let pinned = lyrics_search_reqwest.expect("lyrics-search depends on reqwest");

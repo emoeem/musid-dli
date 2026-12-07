@@ -13,6 +13,7 @@
 //! fixed literals, not stored sessions — so unlike the other providers this
 //! struct carries no `SessionStore`; the auth-session store has no migu
 //! consumer (AUTH_REGISTRY_DESIGN.md §9.5).
+use crate::digest_hex;
 use crate::inflate::read_bounded;
 use crate::{
     Error, ErrorDetail, Result,
@@ -290,13 +291,12 @@ fn mg_sign(keyword: &str) -> (String, String) {
 /// Pure digest core so the fixture goldens can pin the exact concatenation
 /// (see tests/fixtures/migu/mg_sign.json).
 fn mg_sign_with(keyword: &str, timestamp: &str) -> String {
-    format!(
-        "{:x}",
-        Md5::digest(format!(
+    digest_hex::lower(&Md5::digest(
+        format!(
             "{keyword}{SEARCH_SIGN_MD5}yyapp2d16148780a1dcc7408e06336b98cfd50{SEARCH_DEVICE_ID}{timestamp}"
         )
-        .as_bytes())
-    )
+        .as_bytes(),
+    ))
 }
 fn mg_value_string(value: &Value) -> String {
     value

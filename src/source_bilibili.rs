@@ -24,6 +24,7 @@
 //! that survives the key-rotation retry classifies as `PermissionDenied` /
 //! `RateLimited`, and `login_status` reports through the derived
 //! [`AuthState`] (the Expired bit is now reachable).
+use crate::digest_hex;
 use crate::{
     Error, ErrorDetail, Result,
     models::{
@@ -485,7 +486,7 @@ fn encode_wbi_query(params: &BTreeMap<String, String>, keys: &(String, String)) 
         .collect::<Vec<_>>()
         .join("&");
     let digest = Md5::digest(format!("{encoded}{mixin_key}").as_bytes());
-    format!("{encoded}&w_rid={digest:x}")
+    format!("{encoded}&w_rid={}", digest_hex::lower(&digest))
 }
 fn api_error(json: &Value, fallback: &str) -> String {
     let code = json["code"].as_i64().unwrap_or(-1);

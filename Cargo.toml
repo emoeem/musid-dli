@@ -31,7 +31,8 @@ path = "src/lib.rs"
 default = ["local", "lyrics", "session-file"]
 local = ["dep:lofty", "dep:walkdir", "dep:cue-rw", "dep:encoding_rs"]
 # NCM container inspect/decrypt (formats_ncm): external upstream
-# ncm2mp3-core, no other feature coupling (netease streaming AES stays 0.8).
+# ncm2mp3-core, no other feature coupling (netease streaming AES is on the
+# same aes 0.9 line since 2026-12-05).
 ncm = ["dep:ncm2mp3-core"]
 # Cover read face (src/local_cover, M5 slice s8): embedded first-tag cover
 # extraction into a decode-validated cache plus same-directory external
@@ -156,18 +157,30 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["sync", "time", "rt"] }
-lofty = { version = "0.22", optional = true }
+lofty = { version = "0.26", optional = true }
 walkdir = { version = "2", optional = true }
 # CUE sheet container parsing (same crate and version as the upstream scanner).
+# cue-rw stays on 0.2: 0.3.0 tightened the parser (it rejects an escaped
+# quote inside a quoted TITLE and demands INDEX 01 on every track). Both are
+# sheets 0.2 accepted; musid's fallback path answers a rejected sheet by
+# silently dropping the tracks it cannot place, so 0.3 would quietly turn
+# parseable albums into partial ones. src/formats_cue.rs pins the grammar.
 cue-rw = { version = "0.2.1", optional = true }
-lyrics-helper = { version = "0.5.1", default-features = false, optional = true }
+lyrics-helper = { version = "0.6.3", default-features = false, optional = true }
 rustypipe = { version = "0.11.4", default-features = false, features = ["rustls-tls-webpki-roots"], optional = true }
 tempfile = { version = "3", optional = true }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
-aes = { version = "0.8", optional = true }
-md-5 = { version = "0.10", optional = true }
-sha1 = { version = "0.10", optional = true }
-base64 = { version = "0.22", optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"], optional = true }
+# RustCrypto on the 0.11 line (2026-12-05): a digest output no longer
+# implements `LowerHex`, so a hash is hexed by `hex::encode` where the face
+# already pulls `hex` and by `crate::digest_hex` elsewhere. aes 0.9 is the
+# first release whose MSRV (1.89) equals this crate's rust-version. base64
+# 0.23 is the major the `lyrics` side already pulls; under `--all-features`
+# a 0.22 stays in the tree for reqwest and ncm2mp3-core, and a sha1 0.10 for
+# rustypipe.
+aes = { version = "0.9", optional = true }
+md-5 = { version = "0.11", optional = true }
+sha1 = { version = "0.11", optional = true }
+base64 = { version = "0.23", optional = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
 encoding_rs = { version = "0.8", optional = true }
 hex = { version = "0.4", optional = true }
@@ -179,15 +192,15 @@ regex = { version = "1", optional = true }
 # NCM container decrypt/inspect (formats_ncm). External upstream audited
 # 2026-11-18: ncm2mp3-core 0.3.2 (crates.io, Apache-2.0, MSRV 1.75, pure
 # Rust, no network, no transcoding); pinned to the audited release. Its
-# crypto stack is aes 0.9 / ecb 0.2 and coexists with the netease aes 0.8.
+# crypto stack is aes 0.9 / ecb 0.2, the same aes 0.9 as the netease streaming.
 ncm2mp3-core = { version = "0.3.2", optional = true }
 # Cover read face (local_cover). Audited 2026-11-20 (docs/DEPENDENCY_AUDIT.md):
 # image 0.25.10 (MIT OR Apache-2.0) already in the tree as a dev-dependency
 # (png); the runtime face adds the `jpeg` decoder so both cover formats the
-# conventional names produce validate. sha2 0.10 (RustCrypto, Apache-2.0 OR
+# conventional names produce validate. sha2 0.11 (RustCrypto, Apache-2.0 OR
 # MIT, pure Rust) hashes the cache key; no other feature pulls it.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"], optional = true }
-sha2 = { version = "0.10", optional = true }
+sha2 = { version = "0.11", optional = true }
 # Filesystem watcher event stream (local_watch, M5 slice s9). Audited
 # 2026-11-20 (docs/DEPENDENCY_AUDIT.md): notify 8.2 (resolved 8.2.0, CC0-1.0,
 # MSRV 1.77 vs this crate's 1.89 gate) — the same major version the upstream
@@ -195,13 +208,13 @@ sha2 = { version = "0.10", optional = true }
 # features keep notify's internal channel on std::sync::mpsc (no
 # crossbeam/flume); the Linux backend is inotify 0.11 (+ inotify-sys) with
 # libc/log/notify-types, and walkdir is already in the tree via `local`.
-notify = { version = "8.2", optional = true }
+notify = { version = "9", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "net", "io-util"] }
-qrcode = "0.14"
+qrcode = "0.15"
 image = { version = "0.25", default-features = false, features = ["png"] }
-rqrr = "0.7"
+rqrr = "0.11"
 
 [[example]]
 name = "netease_smoke"
