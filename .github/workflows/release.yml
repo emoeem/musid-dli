@@ -66,8 +66,27 @@ jobs:
       - name: Package and verify
         run: cargo publish --dry-run --locked --registry crates-io
 
+      # A tag can be re-run (a flaky network, a re-pushed tag, the secret being
+      # added after the tag), and crates.io refuses a version it already has.
+      # Asking the registry first turns that into a clear no-op instead of a
+      # mysterious upload error.
+      - name: Check whether this version is already published
+        id: published
+        run: |
+          set -eu
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')"
+          status="$(curl -s -o /dev/null -w '%{http_code}' \
+            -H 'User-Agent: musid-dli-release-workflow' \
+            "https://crates.io/api/v1/crates/musid-dli/${version}")"
+          echo "registry answered $status for ${version}"
+          if [ "$status" = "200" ]; then
+            echo "already=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "already=no" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish
-        if: startsWith(github.ref, 'refs/tags/') && inputs.dry_run != true
+        if: startsWith(github.ref, 'refs/tags/') && inputs.dry_run != true && steps.published.outputs.already == 'no'
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}
         run: |
@@ -77,3 +96,8 @@ jobs:
             exit 1
           fi
           cargo publish --locked --registry crates-io
+
+      - name: Already on crates.io
+        if: startsWith(github.ref, 'refs/tags/') && steps.published.outputs.already == 'yes'
+        run: |
+          echo "::notice::musid-dli $(python3 -c 'import tomllib; print(tomllib.load(open(\"Cargo.toml\",\"rb\"))[\"package\"][\"version\"])') is already published; nothing to upload"
